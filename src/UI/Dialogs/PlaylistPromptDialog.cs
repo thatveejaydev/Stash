@@ -2,435 +2,290 @@ using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
+using System.Runtime.InteropServices;
 using System.Threading;
-using System.Threading.Tasks;
 using System.Windows.Forms;
 
 namespace Stash
 {
-    public enum PlaylistDownloadChoice
-    {
-        EntirePlaylist,
-        SingleVideoOnly,
-        CustomRange
-    }
-
+    // Lists a playlist's videos as a checklist: filter, shift-click ranges or type "5-20, 25",
+    // then queue exactly the checked videos.
     public class PlaylistPromptDialog : ThemedForm
     {
+        private static readonly TimeSpan LookupTimeout = TimeSpan.FromMinutes(3);
+
         private readonly string playlistUrl;
         private readonly string ytDlpPath;
         private readonly CookieBrowser browserCookies;
-        private PlaylistInfo playlistInfo;
-        private static readonly TimeSpan LookupTimeout = TimeSpan.FromMinutes(3);
-        private CancellationTokenSource lookup;
-        private readonly System.Windows.Forms.Timer elapsedTimer = new System.Windows.Forms.Timer { Interval = 1000 };
-        private DateTime lookupStarted;
-        private ModernButton btnRetry;
-
-        // Entries the site actually listed. Private or deleted videos counted by the site are skipped.
-        private int ReadyVideoCount
-        {
-            get
-            {
-                if (playlistInfo == null || playlistInfo.CookieAccessFailed) return 0;
-                return playlistInfo.Entries.Count;
-            }
-        }
-
-        public List<string> ResultIds { get; private set; }
-
+        private readonly Func<string, bool> isQueued;
         private readonly bool hasSingleVideo;
         private readonly string singleVideoUrl;
         private readonly string singleVideoId;
 
-        public List<string> ResultUrls { get; private set; }
-        public List<string> ResultTitles { get; private set; }
-
-        private PlaylistDownloadChoice selectedChoice;
+        private PlaylistInfo playlistInfo;
+        private CancellationTokenSource lookup;
+        private readonly System.Windows.Forms.Timer elapsedTimer = new System.Windows.Forms.Timer { Interval = 1000 };
+        private DateTime lookupStarted;
 
         private Label lblTitle;
         private Label lblPlaylistInfo;
-        private Label lblStatus;
+        private Label lblSelection;
+        private Label lblMatches;
+        private TextBox searchBox;
+        private Panel searchHost;
+        private PlaylistPickerList list;
+        private ModernButton btnSelectAll;
+        private ModernButton btnNone;
+        private ModernButton btnRange;
+        private ModernButton btnRetry;
+        private ModernButton btnSingle;
         private ModernButton btnQueue;
         private ModernButton btnCancel;
 
-        private PlaylistChoiceCard cardEntire;
-        private PlaylistChoiceCard cardSingle;
-        private PlaylistChoiceCard cardRange;
+        public List<string> ResultUrls { get; private set; }
+        public List<string> ResultTitles { get; private set; }
+        public List<string> ResultIds { get; private set; }
 
-        private ModernNumericStepper stepperFrom;
-        private ModernNumericStepper stepperTo;
-        private Label lblFrom;
-        private Label lblTo;
-        private Label lblRangeHint;
-        private Label lblRangeCount;
-        private Panel pnlRangeInputs;
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern IntPtr SendMessage(IntPtr window, int message, IntPtr wParam, string lParam);
 
         public PlaylistPromptDialog(string url, string ytDlpExePath) : this(url, ytDlpExePath, CookieBrowser.None) { }
 
-        internal PlaylistPromptDialog(string url, string ytDlpExePath, CookieBrowser browserCookies)
+        internal PlaylistPromptDialog(string url, string ytDlpExePath, CookieBrowser browserCookies,
+            string ffmpegPath = null, Func<string, bool> isQueued = null)
         {
             playlistUrl = url;
             ytDlpPath = ytDlpExePath;
             this.browserCookies = browserCookies;
+            this.isQueued = isQueued;
             ResultUrls = new List<string>();
             ResultTitles = new List<string>();
             ResultIds = new List<string>();
-
             hasSingleVideo = DownloadUrlValidator.TryExtractSingleVideoUrl(url, out singleVideoUrl, out singleVideoId);
-            selectedChoice = PlaylistDownloadChoice.EntirePlaylist;
 
-            Text = "Playlist detected";
+            Text = "Choose videos";
             AutoScaleMode = AutoScaleMode.None;
-            ClientSize = new Size(Dpi.Px(680), Dpi.Px(384));
+            ClientSize = new Size(Dpi.Px(720), Dpi.Px(600));
             FormBorderStyle = FormBorderStyle.FixedDialog;
             StartPosition = FormStartPosition.CenterParent;
             MaximizeBox = false;
             MinimizeBox = false;
-
-            Font = Theme.GetFont("Segoe UI", 9.5F, FontStyle.Regular);
-
+            Font = Theme.GetFont("Segoe UI", 9.5F);
             try
             {
                 Icon exeIcon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
                 if (exeIcon != null) Icon = exeIcon;
             }
-            catch { }
+            catch (Exception ex) { AppLog.Error("Could not load the dialog icon", ex); }
 
-            InitializeComponents();
+            InitializeComponents(ffmpegPath);
         }
 
-        private void InitializeComponents()
+        private void InitializeComponents(string ffmpegPath)
         {
-            // Icon Box
-            Panel iconBox = new Panel
-            {
-                Location = new Point(Dpi.Px(20), Dpi.Px(18)),
-                Size = new Size(Dpi.Px(40), Dpi.Px(40))
-            };
-            iconBox.Paint += (s, e) =>
-            {
-                e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-                using (GraphicsPath path = Theme.CreateRoundedRectangle(new Rectangle(0, 0, Dpi.Px(39), Dpi.Px(39)), 11))
-                using (SolidBrush fill = new SolidBrush(Color.FromArgb(48, 38, 70)))
-                using (Pen pen = new Pen(Theme.BrandPurpleLight, 2f))
-                using (SolidBrush tri = new SolidBrush(Theme.BrandPurpleLight))
-                {
-                    e.Graphics.FillPath(fill, path);
-                    // 3 playlist lines
-                    e.Graphics.DrawLine(pen, Dpi.Px(11), Dpi.Px(13), Dpi.Px(22), Dpi.Px(13));
-                    e.Graphics.DrawLine(pen, Dpi.Px(11), Dpi.Px(19), Dpi.Px(22), Dpi.Px(19));
-                    e.Graphics.DrawLine(pen, Dpi.Px(11), Dpi.Px(25), Dpi.Px(18), Dpi.Px(25));
-                    // Play triangle on the right
-                    Point[] pts = new Point[]
-                    {
-                        new Point(Dpi.Px(22), Dpi.Px(22)),
-                        new Point(Dpi.Px(29), Dpi.Px(26)),
-                        new Point(Dpi.Px(22), Dpi.Px(30))
-                    };
-                    e.Graphics.FillPolygon(tri, pts);
-                }
-            };
+            int margin = Dpi.Px(20);
+            Panel iconBox = new Panel { Location = new Point(margin, Dpi.Px(18)), Size = new Size(Dpi.Px(40), Dpi.Px(40)) };
+            iconBox.Paint += (s, e) => DrawPlaylistIcon(e.Graphics);
             Controls.Add(iconBox);
 
             lblTitle = new Label
             {
-                Text = "Playlist detected",
-                Location = new Point(Dpi.Px(70), Dpi.Px(16)),
-                AutoSize = true,
-                Font = Theme.GetFont("Segoe UI Semibold", 12.5F),
-                ForeColor = Theme.TextPrimary
+                Text = "Playlist", Location = new Point(Dpi.Px(70), Dpi.Px(16)), Size = new Size(Dpi.Px(630), Dpi.Px(26)),
+                AutoEllipsis = true, UseMnemonic = false, Font = Theme.GetFont("Segoe UI Semibold", 12.5F), ForeColor = Theme.TextPrimary
             };
-            Controls.Add(lblTitle);
-
             lblPlaylistInfo = new Label
             {
-                Text = "Reading the playlist…",
-                Location = new Point(Dpi.Px(70), Dpi.Px(40)),
-                Size = new Size(Dpi.Px(580), Dpi.Px(20)),
-                AutoEllipsis = true,
-                Font = Theme.GetFont("Segoe UI", 9F, FontStyle.Regular),
-                ForeColor = Theme.TextSecondary
+                Text = "Reading the playlist…", Location = new Point(Dpi.Px(70), Dpi.Px(41)), Size = new Size(Dpi.Px(630), Dpi.Px(20)),
+                AutoEllipsis = true, UseMnemonic = false, Font = Theme.GetFont("Segoe UI", 9F), ForeColor = Theme.TextSecondary
             };
+            Controls.Add(lblTitle);
             Controls.Add(lblPlaylistInfo);
 
-            int cardWidth = Dpi.Px(640);
-            int cardLeft = Dpi.Px(20);
+            // Toolbar: filter, then selection shortcuts.
+            int toolTop = Dpi.Px(74);
+            btnRange = Theme.CreateButton("Range…", false, 72);
+            btnNone = Theme.CreateButton("None", false, 60);
+            btnSelectAll = Theme.CreateButton("Select shown", false, 96);
+            int right = ClientSize.Width - margin;
+            foreach (ModernButton button in new[] { btnRange, btnNone, btnSelectAll })
+            {
+                button.Location = new Point(right - button.Width, toolTop);
+                right = button.Left - Dpi.Px(8);
+                Controls.Add(button);
+            }
+            btnSelectAll.Text = "Select all";
+            btnSelectAll.Click += (s, e) => list.SetVisibleChecked(true);
+            btnNone.Click += (s, e) => list.SetVisibleChecked(false);
+            btnRange.Click += (s, e) => ShowRangePopup();
 
-            // Card 1: Entire playlist
-            cardEntire = new PlaylistChoiceCard
+            searchHost = new Panel { Location = new Point(margin, toolTop), Size = new Size(right - margin, Dpi.Px(34)), BackColor = Theme.BgWindow };
+            searchBox = new TextBox
             {
-                Location = new Point(cardLeft, Dpi.Px(70)),
-                Size = new Size(cardWidth, Dpi.Px(62)),
-                TitleText = "Download entire playlist",
-                SubtitleText = "Queue all videos in this playlist as individual downloads",
-                IsSelected = true
+                BorderStyle = BorderStyle.None, BackColor = Theme.BgInput, ForeColor = Theme.TextPrimary,
+                Font = Theme.GetFont("Segoe UI", 9.75F), AccessibleName = "Filter videos by title"
             };
-            cardEntire.Click += (s, e) => SelectCard(PlaylistDownloadChoice.EntirePlaylist, false);
-            Controls.Add(cardEntire);
-
-            // Card 2: Single video only
-            string singleSub = hasSingleVideo
-                ? "Download only this video and skip the rest of the playlist"
-                : "Download only the first video of the playlist";
-            cardSingle = new PlaylistChoiceCard
+            searchBox.HandleCreated += (s, e) => SendMessage(searchBox.Handle, 0x1501, new IntPtr(1), "Filter by title");
+            searchBox.GotFocus += (s, e) => searchHost.Invalidate();
+            searchBox.LostFocus += (s, e) => searchHost.Invalidate();
+            searchBox.TextChanged += (s, e) => OnFilterChanged();
+            searchBox.KeyDown += (s, e) =>
             {
-                Location = new Point(cardLeft, Dpi.Px(140)),
-                Size = new Size(cardWidth, Dpi.Px(62)),
-                TitleText = "Download single video only",
-                SubtitleText = singleSub,
-                IsSelected = false
+                if (e.KeyCode == Keys.Down || e.KeyCode == Keys.Enter)
+                {
+                    list.Focus();
+                    e.Handled = e.SuppressKeyPress = true;
+                }
             };
-            cardSingle.Click += (s, e) => SelectCard(PlaylistDownloadChoice.SingleVideoOnly, false);
-            Controls.Add(cardSingle);
-
-            // Card 3: Custom range
-            cardRange = new PlaylistChoiceCard
+            lblMatches = new Label
             {
-                Location = new Point(cardLeft, Dpi.Px(210)),
-                Size = new Size(cardWidth, Dpi.Px(72)),
-                TitleText = "Custom range",
-                SubtitleText = "Specify video range",
-                IsSelected = false
+                AutoSize = false, TextAlign = ContentAlignment.MiddleRight, UseMnemonic = false, BackColor = Theme.BgInput,
+                Font = Theme.GetFont("Segoe UI", 8.5F), ForeColor = Theme.AccentText, Visible = false, Cursor = Cursors.Hand
             };
-            cardRange.Click += (s, e) => SelectCard(PlaylistDownloadChoice.CustomRange, true);
-
-            // Range inputs panel inside Card 3 (matching mockup image layout)
-            pnlRangeInputs = new Panel
-            {
-                Location = new Point(Dpi.Px(215), Dpi.Px(20)),
-                Size = new Size(Dpi.Px(415), Dpi.Px(34)),
-                BackColor = Color.Transparent
-            };
-            pnlRangeInputs.Click += (s, e) => SelectCard(PlaylistDownloadChoice.CustomRange, true);
-
-            lblFrom = new Label
-            {
-                Text = "From:",
-                Location = new Point(0, Dpi.Px(6)),
-                AutoSize = true,
-                ForeColor = Theme.BrandPurpleLight,
-                Font = Theme.GetFont("Segoe UI", 9.8F, FontStyle.Regular)
-            };
-            lblFrom.Click += (s, e) =>
-            {
-                SelectCard(PlaylistDownloadChoice.CustomRange, false);
-                stepperFrom.FocusInput();
-            };
-
-            stepperFrom = new ModernNumericStepper
-            {
-                Location = new Point(Dpi.Px(46), Dpi.Px(1)),
-                Size = new Size(Dpi.Px(68), Dpi.Px(32))
-            };
-            stepperFrom.ValueChanged += (s, e) => UpdateRangeFeedback();
-            stepperFrom.InputEntered += (s, e) => SelectCard(PlaylistDownloadChoice.CustomRange, false);
-            stepperFrom.EnterPressed += (s, e) =>
-            {
-                if (btnQueue.Enabled) btnQueue.PerformClick();
-            };
-
-            lblTo = new Label
-            {
-                Text = "To:",
-                Location = new Point(Dpi.Px(126), Dpi.Px(6)),
-                AutoSize = true,
-                ForeColor = Theme.BrandPurpleLight,
-                Font = Theme.GetFont("Segoe UI", 9.8F, FontStyle.Regular)
-            };
-            lblTo.Click += (s, e) =>
-            {
-                SelectCard(PlaylistDownloadChoice.CustomRange, false);
-                stepperTo.FocusInput();
-            };
-
-            stepperTo = new ModernNumericStepper
-            {
-                Location = new Point(Dpi.Px(154), Dpi.Px(1)),
-                Size = new Size(Dpi.Px(68), Dpi.Px(32))
-            };
-            stepperTo.ValueChanged += (s, e) => UpdateRangeFeedback();
-            stepperTo.InputEntered += (s, e) => SelectCard(PlaylistDownloadChoice.CustomRange, false);
-            stepperTo.EnterPressed += (s, e) =>
-            {
-                if (btnQueue.Enabled) btnQueue.PerformClick();
-            };
-
-            lblRangeHint = new Label
-            {
-                Text = "",
-                Location = new Point(Dpi.Px(236), Dpi.Px(6)),
-                AutoSize = true,
-                ForeColor = Color.FromArgb(215, 218, 230),
-                Font = Theme.GetFont("Segoe UI", 9.8F, FontStyle.Regular)
-            };
-            lblRangeHint.Click += (s, e) => SelectCard(PlaylistDownloadChoice.CustomRange, false);
-
-            lblRangeCount = new Label
-            {
-                Text = "",
-                Location = new Point(Dpi.Px(280), Dpi.Px(6)),
-                AutoSize = true,
-                ForeColor = Theme.BrandPurpleLight,
-                Font = Theme.GetFont("Segoe UI", 9.8F, FontStyle.Regular)
-            };
-            lblRangeCount.Click += (s, e) => SelectCard(PlaylistDownloadChoice.CustomRange, false);
-
-            pnlRangeInputs.Controls.Add(lblFrom);
-            pnlRangeInputs.Controls.Add(stepperFrom);
-            pnlRangeInputs.Controls.Add(lblTo);
-            pnlRangeInputs.Controls.Add(stepperTo);
-            pnlRangeInputs.Controls.Add(lblRangeHint);
-            pnlRangeInputs.Controls.Add(lblRangeCount);
-            cardRange.Controls.Add(pnlRangeInputs);
-
-            Controls.Add(cardRange);
-
-            // Status line under the choices; buttons live in the standard footer.
-            lblStatus = new Label
-            {
-                Text = "Checking playlist…",
-                Location = new Point(Dpi.Px(22), Dpi.Px(296)),
-                AutoSize = true,
-                Font = Theme.GetFont("Segoe UI", 8.75F),
-                ForeColor = Theme.AccentWarning,
-                UseMnemonic = false
-            };
-            Controls.Add(lblStatus);
+            lblMatches.Click += (s, e) => searchBox.Clear();
+            searchHost.Controls.Add(searchBox);
+            searchHost.Controls.Add(lblMatches);
+            searchHost.Paint += PaintSearchHost;
+            searchHost.Resize += (s, e) => LayoutSearchBox();
+            searchHost.MouseDown += (s, e) => searchBox.Focus();
+            LayoutSearchBox();
+            Controls.Add(searchHost);
 
             btnRetry = Theme.CreateButton("Retry", false, 80);
             btnRetry.Visible = false;
             btnRetry.Click += (s, e) => LoadPlaylistInfoAsync();
+            btnSingle = Theme.CreateButton("Only this video", false, 120);
+            btnSingle.Visible = hasSingleVideo;
+            btnSingle.Click += (s, e) => QueueSingleVideo();
+            btnCancel = Theme.CreateButton("Cancel", false, 80);
+            btnCancel.Click += (s, e) => { DialogResult = DialogResult.Cancel; Close(); };
+            btnQueue = Theme.CreateButton("Queue 1000 videos", true, 150);
+            btnQueue.Text = "Queue videos";
+            btnQueue.Enabled = false;
+            btnQueue.Click += (s, e) => QueueChecked();
+            Panel footer = Theme.CreateDialogFooter(btnRetry, btnSingle, btnCancel, btnQueue);
+            Controls.Add(footer);
+
+            int listTop = toolTop + Dpi.Px(34) + Dpi.Px(12);
+            Panel listBorder = new Panel
+            {
+                Location = new Point(0, listTop), Size = new Size(ClientSize.Width, ClientSize.Height - listTop - footer.Height),
+                BackColor = Theme.BgWindow, Padding = new Padding(0, 1, 0, 0)
+            };
+            listBorder.Paint += (s, e) =>
+            {
+                using (Pen line = new Pen(Theme.BorderSubtle)) e.Graphics.DrawLine(line, 0, 0, listBorder.Width, 0);
+            };
+            list = new PlaylistPickerList { Dock = DockStyle.Fill, ThumbnailDecoderPath = ffmpegPath, EmptyText = "Reading the playlist…" };
+            list.SelectionChanged += (s, e) => UpdateSelectionSummary();
+            listBorder.Controls.Add(list);
+            Controls.Add(listBorder);
+
+            // The selection summary sits on the left of the footer, opposite the buttons.
+            lblSelection = new Label
+            {
+                AutoSize = true, UseMnemonic = false, BackColor = Theme.BgTopBar, ForeColor = Theme.TextSecondary,
+                Font = Theme.GetFont("Segoe UI", 9F)
+            };
+            Controls.Add(lblSelection);
+            lblSelection.Location = new Point(margin, ClientSize.Height - footer.Height + Dpi.Px(22));
+            lblSelection.BringToFront();
+
             elapsedTimer.Tick += (s, e) =>
             {
                 int seconds = (int)(DateTime.UtcNow - lookupStarted).TotalSeconds;
-                lblStatus.Text = string.Format("Checking playlist… {0}s", seconds);
+                list.EmptyText = string.Format("Reading the playlist… {0}s", seconds);
+                list.Invalidate();
             };
             FormClosed += (s, e) => { if (lookup != null) lookup.Cancel(); elapsedTimer.Stop(); };
 
-            btnCancel = Theme.CreateButton("Cancel", false, 80);
-            btnCancel.Click += (s, e) =>
-            {
-                DialogResult = DialogResult.Cancel;
-                Close();
-            };
-
-            btnQueue = Theme.CreateButton("Queue entire playlist", true, 220);
-            btnQueue.Enabled = false;
-            btnQueue.Click += BtnQueue_Click;
-            Controls.Add(Theme.CreateDialogFooter(btnRetry, btnCancel, btnQueue));
-
-            AcceptButton = btnQueue;
+            // No accept button: Enter in the filter box must not queue the whole playlist.
             CancelButton = btnCancel;
-
-            Shown += (s, e) => LoadPlaylistInfoAsync();
+            Shown += (s, e) => { searchBox.Focus(); LoadPlaylistInfoAsync(); };
+            UpdateSelectionSummary();
         }
 
-        private void SelectCard(PlaylistDownloadChoice choice, bool focusFrom = false)
+        private void DrawPlaylistIcon(Graphics g)
         {
-            selectedChoice = choice;
-            cardEntire.IsSelected = (choice == PlaylistDownloadChoice.EntirePlaylist);
-            cardSingle.IsSelected = (choice == PlaylistDownloadChoice.SingleVideoOnly);
-            cardRange.IsSelected = (choice == PlaylistDownloadChoice.CustomRange);
-
-            cardEntire.Invalidate();
-            cardSingle.Invalidate();
-            cardRange.Invalidate();
-
-            UpdateQueueButtonText();
-
-            if (choice == PlaylistDownloadChoice.CustomRange && focusFrom)
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            using (GraphicsPath path = Theme.CreateRoundedRectangle(new Rectangle(0, 0, Dpi.Px(39), Dpi.Px(39)), Dpi.Px(11)))
+            using (SolidBrush fill = new SolidBrush(Color.FromArgb(48, 38, 70)))
+            using (Pen pen = new Pen(Theme.BrandPurpleLight, 2f))
+            using (SolidBrush triangle = new SolidBrush(Theme.BrandPurpleLight))
             {
-                if (!stepperFrom.IsInputFocused && !stepperTo.IsInputFocused)
-                {
-                    stepperFrom.FocusInput();
-                }
+                g.FillPath(fill, path);
+                g.DrawLine(pen, Dpi.Px(11), Dpi.Px(13), Dpi.Px(22), Dpi.Px(13));
+                g.DrawLine(pen, Dpi.Px(11), Dpi.Px(19), Dpi.Px(22), Dpi.Px(19));
+                g.DrawLine(pen, Dpi.Px(11), Dpi.Px(25), Dpi.Px(18), Dpi.Px(25));
+                g.FillPolygon(triangle, new[] { new Point(Dpi.Px(22), Dpi.Px(22)), new Point(Dpi.Px(29), Dpi.Px(26)), new Point(Dpi.Px(22), Dpi.Px(30)) });
             }
         }
 
-        private void UpdateRangeFeedback()
+        private void LayoutSearchBox()
         {
-            if (stepperFrom == null || stepperTo == null || lblRangeHint == null || lblRangeCount == null) return;
+            int matchesWidth = lblMatches.Visible ? Dpi.Px(96) : 0;
+            int left = Dpi.Px(34);
+            searchBox.SetBounds(left, (searchHost.Height - searchBox.PreferredHeight) / 2,
+                Math.Max(1, searchHost.Width - left - Dpi.Px(10) - matchesWidth), searchBox.PreferredHeight);
+            lblMatches.SetBounds(searchHost.Width - matchesWidth - Dpi.Px(10), Dpi.Px(5), matchesWidth, searchHost.Height - Dpi.Px(10));
+        }
 
-            int fromVal = stepperFrom.Value;
-            int toVal = stepperTo.Value;
-            int totalCount = ReadyVideoCount;
-
-            if (totalCount > 0)
+        private void PaintSearchHost(object sender, PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            Rectangle bounds = new Rectangle(0, 0, searchHost.Width - 1, searchHost.Height - 1);
+            using (GraphicsPath path = Theme.CreateRoundedRectangle(bounds, Dpi.Px(8)))
+            using (SolidBrush fill = new SolidBrush(Theme.BgInput))
+            using (Pen border = new Pen(searchBox.Focused ? Theme.BorderFocus : Theme.BorderHover))
             {
-                lblRangeHint.Text = string.Format("of {0}", totalCount);
-                lblRangeHint.Visible = true;
+                g.FillPath(fill, path);
+                g.DrawPath(border, path);
+            }
+            // Magnifier
+            using (Pen pen = new Pen(Theme.TextMuted, 1.6f))
+            {
+                int cx = Dpi.Px(16), cy = searchHost.Height / 2 - Dpi.Px(1), r = Dpi.Px(5);
+                g.DrawEllipse(pen, cx - r, cy - r, r * 2, r * 2);
+                g.DrawLine(pen, cx + Dpi.Px(4), cy + Dpi.Px(4), cx + Dpi.Px(8), cy + Dpi.Px(8));
+            }
+        }
+
+        private void OnFilterChanged()
+        {
+            list.SetFilter(searchBox.Text);
+            bool filtered = list.IsFiltered;
+            btnSelectAll.Text = filtered ? "Select shown" : "Select all";
+            btnNone.Text = filtered ? "Clear shown" : "None";
+            btnNone.Width = Math.Max(Dpi.Px(60), TextRenderer.MeasureText(btnNone.Text, btnNone.Font).Width + Dpi.Px(32));
+            btnNone.Left = btnRange.Left - Dpi.Px(8) - btnNone.Width;
+            btnSelectAll.Left = btnNone.Left - Dpi.Px(8) - btnSelectAll.Width;
+            searchHost.Width = btnSelectAll.Left - Dpi.Px(8) - searchHost.Left;
+            lblMatches.Visible = filtered;
+            lblMatches.Text = list.VisibleCount == 1 ? "1 match  ✕" : list.VisibleCount + " matches  ✕";
+            if (filtered && list.VisibleCount == 0)
+                list.EmptyText = "No videos match “" + searchBox.Text.Trim() + "”.";
+            LayoutSearchBox();
+            list.Invalidate();
+        }
+
+        private void UpdateSelectionSummary()
+        {
+            int total = list.TotalCount;
+            int count = list.CheckedCount;
+            if (total == 0)
+            {
+                lblSelection.Text = "";
+                btnQueue.Text = "Queue videos";
+                btnQueue.Enabled = false;
             }
             else
             {
-                lblRangeHint.Text = "";
-                lblRangeHint.Visible = false;
+                string length = PlaylistRange.FormatTotal(list.CheckedSeconds);
+                lblSelection.Text = count + " of " + total + " selected" + (length.Length > 0 && count > 0 ? "  ·  " + length : "");
+                btnQueue.Text = count == 1 ? "Queue 1 video" : "Queue " + count + " videos";
+                btnQueue.Enabled = count > 0;
             }
-
-            int hintRight = lblRangeHint.Visible ? lblRangeHint.Right : stepperTo.Right;
-            lblRangeCount.Location = new Point(hintRight + Dpi.Px(14), Dpi.Px(6));
-
-            if (fromVal == 0 && toVal == 0)
-            {
-                lblRangeCount.Text = "";
-            }
-            else if (fromVal < 1)
-            {
-                lblRangeCount.Text = "(Must start \u2265 1)";
-                lblRangeCount.ForeColor = Theme.AccentWarning;
-            }
-            else if (fromVal > toVal)
-            {
-                lblRangeCount.Text = "(From > To)";
-                lblRangeCount.ForeColor = Theme.AccentWarning;
-            }
-            else if (totalCount > 0 && toVal > totalCount)
-            {
-                lblRangeCount.Text = string.Format("(Max is {0})", totalCount);
-                lblRangeCount.ForeColor = Theme.AccentWarning;
-            }
-            else
-            {
-                int count = toVal - fromVal + 1;
-                lblRangeCount.Text = string.Format("({0} {1})", count, count == 1 ? "video" : "videos");
-                lblRangeCount.ForeColor = Theme.BrandPurpleLight;
-            }
-
-            UpdateQueueButtonText();
-        }
-
-        private void UpdateQueueButtonText()
-        {
-            if (btnQueue == null) return;
-            int totalCount = ReadyVideoCount;
-            bool canQueue = totalCount > 0;
-
-            if (selectedChoice == PlaylistDownloadChoice.EntirePlaylist)
-            {
-                btnQueue.Text = totalCount > 0
-                    ? string.Format("Queue entire playlist ({0})", totalCount)
-                    : "Queue entire playlist";
-            }
-            else if (selectedChoice == PlaylistDownloadChoice.SingleVideoOnly)
-            {
-                btnQueue.Text = "Queue single video";
-                // The linked video is known from the URL even if the playlist could not be listed.
-                canQueue = hasSingleVideo || totalCount > 0;
-            }
-            else // CustomRange
-            {
-                int fromVal = stepperFrom.Value;
-                int toVal = stepperTo.Value;
-                canQueue = canQueue && fromVal >= 1 && fromVal <= toVal && toVal <= totalCount;
-                btnQueue.Text = "Queue range";
-                if (canQueue)
-                {
-                    int count = toVal - fromVal + 1;
-                    btnQueue.Text = string.Format("Queue {0} {1}", count, count == 1 ? "video" : "videos");
-                }
-            }
-
-            btnQueue.Enabled = canQueue;
+            btnSelectAll.Enabled = btnNone.Enabled = btnRange.Enabled = total > 0;
         }
 
         private async void LoadPlaylistInfoAsync()
@@ -439,8 +294,8 @@ namespace Stash
             lookup = new CancellationTokenSource();
             btnRetry.Visible = false;
             lblPlaylistInfo.Text = "Reading the playlist…";
-            lblStatus.Text = "Checking playlist…";
-            lblStatus.ForeColor = Theme.AccentWarning;
+            list.EmptyText = "Reading the playlist…";
+            list.Invalidate();
             lookupStarted = DateTime.UtcNow;
             elapsedTimer.Start();
             try
@@ -455,557 +310,135 @@ namespace Stash
             }
             if (IsDisposed) return;
 
-            int count = ReadyVideoCount;
-            if (count > 0)
+            bool ready = playlistInfo != null && !playlistInfo.CookieAccessFailed && playlistInfo.Entries.Count > 0;
+            if (ready)
             {
-                string title = !string.IsNullOrEmpty(playlistInfo.Title) ? playlistInfo.Title : "Playlist";
-                lblPlaylistInfo.Text = playlistInfo.UnavailableCount > 0
-                    ? string.Format("{0}  \u2022  {1} videos  ({2} unavailable skipped)", title, count, playlistInfo.UnavailableCount)
-                    : string.Format("{0}  \u2022  {1} videos", title, count);
-
-                cardEntire.TitleText = string.Format("Download entire playlist ({0} videos)", count);
-                cardEntire.SubtitleText = string.Format("Queue all {0} videos as individual downloads", count);
-                cardEntire.BadgeText = string.Format("{0} videos", count);
-
-                if (hasSingleVideo)
-                {
-                    string foundTitle = null;
-                    foreach (PlaylistEntry e in playlistInfo.Entries)
-                    {
-                        if (e.Id == singleVideoId) { foundTitle = e.Title; break; }
-                    }
-                    if (!string.IsNullOrEmpty(foundTitle))
-                    {
-                        cardSingle.SubtitleText = string.Format("Current video: \"{0}\"", foundTitle);
-                    }
-                }
-                else
-                {
-                    cardSingle.SubtitleText = string.Format("First video: \"{0}\"", playlistInfo.Entries[0].Title);
-                }
-                cardSingle.BadgeText = "1 video";
-
-                stepperFrom.MaxValue = count;
-                stepperTo.MaxValue = count;
-                if (stepperFrom.Value == 0 && stepperTo.Value == 0)
-                {
-                    stepperFrom.Value = 1;
-                    stepperTo.Value = count;
-                }
-
-                lblStatus.Text = string.Format("{0} videos ready", count);
-                lblStatus.ForeColor = Theme.AccentSuccess;
-            }
-            else if (playlistInfo != null && playlistInfo.CookieAccessFailed)
-            {
-                lblPlaylistInfo.Text = "Couldn't read browser cookies. Choose another browser in download settings.";
-                lblStatus.Text = "Browser cookies unavailable";
-                lblStatus.ForeColor = Theme.AccentDanger;
+                lblTitle.Text = string.IsNullOrEmpty(playlistInfo.Title) ? "Playlist" : playlistInfo.Title;
+                list.SetEntries(playlistInfo.Entries, hasSingleVideo ? singleVideoId : null,
+                    entry => isQueued != null && isQueued(entry.Url));
+                lblPlaylistInfo.Text = DescribePlaylist();
+                OnFilterChanged();
             }
             else
             {
-                lblPlaylistInfo.Text = playlistInfo != null && playlistInfo.TimedOut
-                    ? "The playlist took too long to list. Retry, or queue the single video."
-                    : "Couldn't read the video list. Retry, or queue the single video.";
-                lblStatus.Text = playlistInfo != null && playlistInfo.TimedOut ? "Timed out" : "Playlist unavailable";
-                lblStatus.ForeColor = Theme.AccentWarning;
+                bool cookies = playlistInfo != null && playlistInfo.CookieAccessFailed;
+                bool timedOut = playlistInfo != null && playlistInfo.TimedOut;
+                lblPlaylistInfo.Text = cookies ? "Browser cookies unavailable" : timedOut ? "Timed out" : "Playlist unavailable";
+                list.EmptyText = cookies ? "Couldn't read browser cookies. Choose another browser in Stash's settings." :
+                    timedOut ? "The playlist took too long to list. Retry" + (hasSingleVideo ? ", or queue only this video." : ".") :
+                    "Couldn't read the video list. Retry" + (hasSingleVideo ? ", or queue only this video." : ".");
+                list.Invalidate();
+                btnRetry.Visible = true;
             }
-            btnRetry.Visible = count == 0;
-            if (count == 0 && hasSingleVideo) SelectCard(PlaylistDownloadChoice.SingleVideoOnly, false);
-
-            UpdateRangeFeedback();
-
-            cardEntire.Invalidate();
-            cardSingle.Invalidate();
-            cardRange.Invalidate();
+            UpdateSelectionSummary();
         }
 
-        private void BtnQueue_Click(object sender, EventArgs e)
+        private string DescribePlaylist()
+        {
+            int unavailable = playlistInfo.UnavailableCount;
+            double seconds = 0;
+            foreach (PlaylistEntry entry in playlistInfo.Entries)
+            {
+                if (entry.Unavailable) unavailable++;
+                else if (entry.DurationSeconds.HasValue) seconds += entry.DurationSeconds.Value;
+            }
+            int available = 0;
+            foreach (PlaylistEntry entry in playlistInfo.Entries) if (!entry.Unavailable) available++;
+            List<string> parts = new List<string>();
+            parts.Add(available == 1 ? "1 video" : available + " videos");
+            string length = PlaylistRange.FormatTotal(seconds);
+            if (length.Length > 0) parts.Add(length);
+            if (unavailable > 0) parts.Add(unavailable + " unavailable");
+            return string.Join("  ·  ", parts);
+        }
+
+        private void ShowRangePopup()
+        {
+            int width = Dpi.Px(260);
+            Panel panel = Theme.CreatePopupPanel(width, Dpi.Px(112));
+            Label prompt = new Label
+            {
+                Text = "Videos to select (1–" + list.TotalCount + ")", AutoSize = false, UseMnemonic = false,
+                Location = new Point(Dpi.Px(12), Dpi.Px(10)), Size = new Size(width - Dpi.Px(24), Dpi.Px(20)),
+                ForeColor = Theme.TextSecondary, BackColor = Theme.BgSurface, Font = Theme.GetFont("Segoe UI", 9F)
+            };
+            Panel inputHost = new Panel
+            {
+                Location = new Point(Dpi.Px(12), Dpi.Px(34)), Size = new Size(width - Dpi.Px(24), Dpi.Px(32)), BackColor = Theme.BgInput
+            };
+            TextBox input = new TextBox
+            {
+                BorderStyle = BorderStyle.None, BackColor = Theme.BgInput, ForeColor = Theme.TextPrimary,
+                Font = Theme.GetFont("Segoe UI", 10F), AccessibleName = "Videos to select"
+            };
+            input.HandleCreated += (s, e) => SendMessage(input.Handle, 0x1501, new IntPtr(1), "e.g. 1-10, 15");
+            input.SetBounds(Dpi.Px(8), (inputHost.Height - input.PreferredHeight) / 2, inputHost.Width - Dpi.Px(16), input.PreferredHeight);
+            inputHost.Controls.Add(input);
+            inputHost.Paint += (s, e) =>
+            {
+                using (Pen border = new Pen(Theme.BorderFocus)) e.Graphics.DrawRectangle(border, 0, 0, inputHost.Width - 1, inputHost.Height - 1);
+            };
+            Label hint = new Label
+            {
+                Text = "Press Enter to select only these.", AutoSize = false, UseMnemonic = false,
+                Location = new Point(Dpi.Px(12), Dpi.Px(74)), Size = new Size(width - Dpi.Px(24), Dpi.Px(30)),
+                ForeColor = Theme.TextMuted, BackColor = Theme.BgSurface, Font = Theme.GetFont("Segoe UI", 8.5F)
+            };
+            panel.Controls.AddRange(new Control[] { prompt, inputHost, hint });
+
+            BufferedDropDown popup = BufferedDropDown.Create(panel, true);
+            input.KeyDown += (s, e) =>
+            {
+                if (e.KeyCode == Keys.Escape) { popup.Close(); e.SuppressKeyPress = true; return; }
+                if (e.KeyCode != Keys.Enter) return;
+                e.Handled = e.SuppressKeyPress = true;
+                List<int> indexes = PlaylistRange.Parse(input.Text, list.TotalCount);
+                if (indexes == null)
+                {
+                    hint.Text = "Use numbers from 1 to " + list.TotalCount + ", like 1-10, 15.";
+                    hint.ForeColor = Theme.AccentWarning;
+                    return;
+                }
+                popup.Close();
+                searchBox.Clear();
+                list.SelectOnly(indexes);
+            };
+            popup.Closed += (s, e) => { if (!IsDisposed && IsHandleCreated) BeginInvoke((Action)popup.Dispose); };
+            popup.Opened += (s, e) => input.Focus();
+            popup.Show(btnRange, new Point(btnRange.Width - width, btnRange.Height + Dpi.Px(6)));
+        }
+
+        private void QueueChecked()
         {
             if (!btnQueue.Enabled) return;
-
             ResultUrls = new List<string>();
             ResultTitles = new List<string>();
             ResultIds = new List<string>();
-
-            if (selectedChoice == PlaylistDownloadChoice.EntirePlaylist)
+            foreach (PlaylistEntry entry in list.CheckedEntries)
             {
-                foreach (PlaylistEntry entry in playlistInfo.Entries) AddResult(entry);
+                ResultUrls.Add(entry.Url);
+                ResultTitles.Add(entry.Title);
+                ResultIds.Add(entry.Id);
             }
-            else if (selectedChoice == PlaylistDownloadChoice.SingleVideoOnly)
-            {
-                if (hasSingleVideo && !string.IsNullOrEmpty(singleVideoUrl))
-                {
-                    PlaylistEntry entry = playlistInfo == null ? null : playlistInfo.Entries.Find(video => video.Id == singleVideoId);
-                    ResultUrls.Add(singleVideoUrl);
-                    ResultTitles.Add(entry == null ? null : entry.Title);
-                    ResultIds.Add(singleVideoId);
-                }
-                else
-                {
-                    AddResult(playlistInfo.Entries[0]);
-                }
-            }
-            else // CustomRange
-            {
-                for (int i = stepperFrom.Value - 1; i < stepperTo.Value; i++) AddResult(playlistInfo.Entries[i]);
-            }
-
             DialogResult = DialogResult.OK;
             Close();
         }
 
-        private void AddResult(PlaylistEntry entry)
+        private void QueueSingleVideo()
         {
-            ResultUrls.Add(entry.Url);
-            ResultTitles.Add(entry.Title);
-            ResultIds.Add(entry.Id);
+            if (!hasSingleVideo || string.IsNullOrEmpty(singleVideoUrl)) return;
+            PlaylistEntry entry = playlistInfo == null ? null : playlistInfo.Entries.Find(video => video.Id == singleVideoId);
+            ResultUrls = new List<string> { singleVideoUrl };
+            ResultTitles = new List<string> { entry == null ? null : entry.Title };
+            ResultIds = new List<string> { singleVideoId };
+            DialogResult = DialogResult.OK;
+            Close();
         }
 
         protected override void Dispose(bool disposing)
         {
             if (disposing) elapsedTimer.Dispose();
             base.Dispose(disposing);
-        }
-    }
-
-    // Modern Numeric Stepper (Matching User Mockup)
-    internal class ModernNumericStepper : Panel
-    {
-        private readonly TextBox textBox;
-        private bool isFocused;
-        private bool hoverUp;
-        private bool hoverDown;
-        private const int MinValue = 0;
-        private int maxValue = 9999;
-
-        public event EventHandler ValueChanged;
-        public event EventHandler InputEntered;
-        public event EventHandler EnterPressed;
-
-        public bool IsInputFocused { get { return textBox != null && textBox.Focused; } }
-
-        public int Value
-        {
-            get
-            {
-                int val;
-                if (int.TryParse(textBox.Text.Trim(), out val)) return val;
-                return MinValue;
-            }
-            set
-            {
-                int clamped = Math.Max(MinValue, Math.Min(maxValue, value));
-                textBox.Text = clamped.ToString();
-            }
-        }
-
-        public int MaxValue
-        {
-            get { return maxValue; }
-            set { maxValue = value; }
-        }
-
-        public ModernNumericStepper()
-        {
-            DoubleBuffered = true;
-            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
-            Size = new Size(Dpi.Px(68), Dpi.Px(32));
-            BackColor = Color.Transparent;
-
-            textBox = new TextBox
-            {
-                BorderStyle = BorderStyle.None,
-                BackColor = Color.FromArgb(17, 16, 26),
-                ForeColor = Theme.TextPrimary,
-                Font = Theme.GetFont("Segoe UI Semibold", 10.5F, FontStyle.Bold),
-                TextAlign = HorizontalAlignment.Center,
-                Text = MinValue.ToString()
-            };
-
-            PositionTextBox();
-            Controls.Add(textBox);
-
-            textBox.GotFocus += (s, e) =>
-            {
-                isFocused = true;
-                Invalidate();
-                if (InputEntered != null) InputEntered(this, EventArgs.Empty);
-            };
-            textBox.LostFocus += (s, e) =>
-            {
-                isFocused = false;
-                Invalidate();
-            };
-            textBox.Click += (s, e) =>
-            {
-                if (textBox.SelectionLength == 0) textBox.SelectAll();
-            };
-            textBox.KeyPress += (s, e) =>
-            {
-                if (!char.IsControl(e.KeyChar) && !char.IsDigit(e.KeyChar))
-                {
-                    e.Handled = true;
-                }
-            };
-            textBox.KeyDown += (s, e) =>
-            {
-                if (e.KeyCode == Keys.Up)
-                {
-                    Increment();
-                    e.Handled = true;
-                }
-                else if (e.KeyCode == Keys.Down)
-                {
-                    Decrement();
-                    e.Handled = true;
-                }
-                else if (e.KeyCode == Keys.Enter)
-                {
-                    e.Handled = true;
-                    e.SuppressKeyPress = true;
-                    if (EnterPressed != null) EnterPressed(this, EventArgs.Empty);
-                }
-            };
-            textBox.TextChanged += (s, e) =>
-            {
-                if (ValueChanged != null) ValueChanged(this, EventArgs.Empty);
-            };
-
-            Click += (s, e) => FocusInput();
-        }
-
-        public void FocusInput()
-        {
-            textBox.Focus();
-            textBox.SelectAll();
-        }
-
-        protected override void OnResize(EventArgs eventargs)
-        {
-            base.OnResize(eventargs);
-            PositionTextBox();
-        }
-
-        private void PositionTextBox()
-        {
-            if (textBox == null) return;
-            int btnWidth = Dpi.Px(23);
-            int tbWidth = Width - btnWidth - Dpi.Px(4);
-            int tbHeight = textBox.PreferredHeight;
-            int tbY = (Height - tbHeight) / 2;
-            textBox.Location = new Point(Dpi.Px(3), tbY);
-            textBox.Size = new Size(tbWidth, tbHeight);
-        }
-
-        public void Increment()
-        {
-            int current = Value;
-            if (current < maxValue)
-            {
-                Value = current + 1;
-            }
-        }
-
-        public void Decrement()
-        {
-            int current = Value;
-            if (current > MinValue)
-            {
-                Value = current - 1;
-            }
-        }
-
-        private Rectangle GetUpButtonRect()
-        {
-            int btnWidth = Dpi.Px(23);
-            return new Rectangle(Width - btnWidth, 0, btnWidth, Height / 2);
-        }
-
-        private Rectangle GetDownButtonRect()
-        {
-            int btnWidth = Dpi.Px(23);
-            int half = Height / 2;
-            return new Rectangle(Width - btnWidth, half, btnWidth, Height - half);
-        }
-
-        protected override void OnMouseMove(MouseEventArgs e)
-        {
-            base.OnMouseMove(e);
-            bool oldUp = hoverUp;
-            bool oldDown = hoverDown;
-
-            hoverUp = GetUpButtonRect().Contains(e.Location);
-            hoverDown = GetDownButtonRect().Contains(e.Location);
-
-            if (hoverUp != oldUp || hoverDown != oldDown)
-            {
-                Cursor = (hoverUp || hoverDown) ? Cursors.Hand : Cursors.IBeam;
-                Invalidate();
-            }
-        }
-
-        protected override void OnMouseLeave(EventArgs e)
-        {
-            base.OnMouseLeave(e);
-            if (hoverUp || hoverDown)
-            {
-                hoverUp = false;
-                hoverDown = false;
-                Cursor = Cursors.Default;
-                Invalidate();
-            }
-        }
-
-        protected override void OnMouseDown(MouseEventArgs e)
-        {
-            base.OnMouseDown(e);
-            if (e.Button == MouseButtons.Left)
-            {
-                if (GetUpButtonRect().Contains(e.Location))
-                {
-                    Increment();
-                    if (InputEntered != null) InputEntered(this, EventArgs.Empty);
-                }
-                else if (GetDownButtonRect().Contains(e.Location))
-                {
-                    Decrement();
-                    if (InputEntered != null) InputEntered(this, EventArgs.Empty);
-                }
-                else
-                {
-                    FocusInput();
-                }
-            }
-        }
-
-        protected override void OnPaint(PaintEventArgs e)
-        {
-            base.OnPaint(e);
-            Graphics g = e.Graphics;
-            g.SmoothingMode = SmoothingMode.AntiAlias;
-
-            // Clear background with parent card background for seamless rounded corners
-            Color parentBg = Color.FromArgb(38, 32, 54);
-            if (Parent != null && Parent.Parent is PlaylistChoiceCard)
-            {
-                PlaylistChoiceCard card = (PlaylistChoiceCard)Parent.Parent;
-                parentBg = card.IsSelected
-                    ? Color.FromArgb(38, 32, 54)
-                    : (card.IsHovered ? Theme.BgSurfaceHover : Theme.BgSurface);
-            }
-            using (SolidBrush bgClear = new SolidBrush(parentBg))
-            {
-                g.FillRectangle(bgClear, ClientRectangle);
-            }
-
-            Rectangle rect = new Rectangle(0, 0, Width - 1, Height - 1);
-            int radius = Dpi.Px(8);
-            using (GraphicsPath path = Theme.CreateRoundedRectangle(rect, radius))
-            {
-                // Fill outer box
-                using (SolidBrush fill = new SolidBrush(Color.FromArgb(17, 16, 26)))
-                {
-                    g.FillPath(fill, path);
-                }
-
-                // Clip to rounded border so buttons and dividers stay inside nicely
-                GraphicsState state = g.Save();
-                g.SetClip(path);
-
-                Rectangle upRect = GetUpButtonRect();
-                Rectangle downRect = GetDownButtonRect();
-
-                // Hover highlights on stepper arrows
-                if (hoverUp)
-                {
-                    using (SolidBrush hoverBrush = new SolidBrush(Color.FromArgb(48, 42, 68)))
-                    {
-                        g.FillRectangle(hoverBrush, upRect);
-                    }
-                }
-                if (hoverDown)
-                {
-                    using (SolidBrush hoverBrush = new SolidBrush(Color.FromArgb(48, 42, 68)))
-                    {
-                        g.FillRectangle(hoverBrush, downRect);
-                    }
-                }
-
-                // Vertical divider line
-                int splitX = upRect.Left;
-                using (Pen divPen = new Pen(Color.FromArgb(42, 38, 58), 1f))
-                {
-                    g.DrawLine(divPen, splitX, 0, splitX, Height);
-                    g.DrawLine(divPen, splitX, Height / 2, Width, Height / 2);
-                }
-
-                // Draw Up Chevron (˄)
-                int upCx = upRect.Left + upRect.Width / 2;
-                int upCy = upRect.Top + upRect.Height / 2;
-                Color upColor = hoverUp ? Theme.TextPrimary : Color.FromArgb(188, 172, 240);
-                using (Pen chevPen = new Pen(upColor, 1.8f) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round })
-                {
-                    Point[] upPts = new Point[]
-                    {
-                        new Point(upCx - Dpi.Px(4), upCy + Dpi.Px(1)),
-                        new Point(upCx, upCy - Dpi.Px(2)),
-                        new Point(upCx + Dpi.Px(4), upCy + Dpi.Px(1))
-                    };
-                    g.DrawLines(chevPen, upPts);
-                }
-
-                // Draw Down Chevron (˅)
-                int downCx = downRect.Left + downRect.Width / 2;
-                int downCy = downRect.Top + downRect.Height / 2;
-                Color downColor = hoverDown ? Theme.TextPrimary : Color.FromArgb(188, 172, 240);
-                using (Pen chevPen = new Pen(downColor, 1.8f) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round })
-                {
-                    Point[] downPts = new Point[]
-                    {
-                        new Point(downCx - Dpi.Px(4), downCy - Dpi.Px(2)),
-                        new Point(downCx, downCy + Dpi.Px(1)),
-                        new Point(downCx + Dpi.Px(4), downCy - Dpi.Px(2))
-                    };
-                    g.DrawLines(chevPen, downPts);
-                }
-
-                g.Restore(state);
-
-                // Draw outer border (focused: purple, unfocused: dark subtle)
-                Color borderCol = isFocused ? Theme.BorderFocus : Color.FromArgb(48, 44, 66);
-                float penWidth = isFocused ? 1.8f : 1f;
-                using (Pen pen = new Pen(borderCol, penWidth))
-                {
-                    g.DrawPath(pen, path);
-                }
-            }
-        }
-    }
-
-    internal class PlaylistChoiceCard : Panel
-    {
-        public bool IsSelected { get; set; }
-        public string TitleText { get; set; }
-        public string SubtitleText { get; set; }
-        public string BadgeText { get; set; }
-        public bool IsHovered { get { return isHovered; } }
-        private bool isHovered;
-
-        public PlaylistChoiceCard()
-        {
-            DoubleBuffered = true;
-            Cursor = Cursors.Hand;
-            TitleText = "";
-            SubtitleText = "";
-            BadgeText = "";
-        }
-
-        protected override void OnMouseEnter(EventArgs e)
-        {
-            base.OnMouseEnter(e);
-            isHovered = true;
-            Invalidate();
-        }
-
-        protected override void OnMouseLeave(EventArgs e)
-        {
-            base.OnMouseLeave(e);
-            isHovered = false;
-            Invalidate();
-        }
-
-        protected override void OnPaint(PaintEventArgs e)
-        {
-            base.OnPaint(e);
-            Graphics g = e.Graphics;
-            g.SmoothingMode = SmoothingMode.AntiAlias;
-
-            Rectangle bounds = new Rectangle(0, 0, Width - 1, Height - 1);
-            Color bg = IsSelected
-                ? Color.FromArgb(38, 32, 54)
-                : (isHovered ? Theme.BgSurfaceHover : Theme.BgSurface);
-            Color border = IsSelected
-                ? Theme.BrandPurple
-                : (isHovered ? Theme.BorderHover : Theme.BorderSubtle);
-
-            using (GraphicsPath path = Theme.CreateRoundedRectangle(bounds, Dpi.Px(10)))
-            {
-                using (SolidBrush b = new SolidBrush(bg))
-                {
-                    g.FillPath(b, path);
-                }
-                using (Pen p = new Pen(border, IsSelected ? 1.8f : 1f))
-                {
-                    g.DrawPath(p, path);
-                }
-            }
-
-            // Radio circle
-            int radioX = Dpi.Px(18);
-            int radioY = Height / 2 - Dpi.Px(8);
-            int radioSize = Dpi.Px(16);
-            Rectangle rRadio = new Rectangle(radioX, radioY, radioSize, radioSize);
-
-            using (Pen pRadio = new Pen(IsSelected ? Theme.BrandPurpleLight : Theme.TextMuted, 1.5f))
-            {
-                g.DrawEllipse(pRadio, rRadio);
-            }
-
-            if (IsSelected)
-            {
-                int innerSize = Dpi.Px(8);
-                int innerX = radioX + (radioSize - innerSize) / 2;
-                int innerY = radioY + (radioSize - innerSize) / 2;
-                using (SolidBrush bInner = new SolidBrush(Theme.BrandPurple))
-                {
-                    g.FillEllipse(bInner, innerX, innerY, innerSize, innerSize);
-                }
-            }
-
-            // Title
-            int textX = Dpi.Px(46);
-            int textY = string.IsNullOrEmpty(SubtitleText) ? (Height / 2 - Dpi.Px(10)) : Dpi.Px(13);
-            Font fTitle = Theme.GetFont("Segoe UI Semibold", 9.8F, FontStyle.Bold);
-            {
-                Color titleCol = IsSelected ? Theme.BrandPurpleLight : Theme.TextPrimary;
-                TextRenderer.DrawText(g, TitleText, fTitle, new Point(textX, textY), titleCol, TextFormatFlags.NoPrefix);
-            }
-
-            // Subtitle
-            if (!string.IsNullOrEmpty(SubtitleText))
-            {
-                Font fSub = Theme.GetFont("Segoe UI", 8.2F, FontStyle.Regular);
-                {
-                    int subY = textY + Dpi.Px(21);
-                    TextRenderer.DrawText(g, SubtitleText, fSub, new Point(textX, subY), Theme.TextMuted, TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis);
-                }
-            }
-
-            // Optional Badge on the right
-            if (!string.IsNullOrEmpty(BadgeText))
-            {
-                Font fBadge = Theme.GetFont("Segoe UI Semibold", 8.2F, FontStyle.Bold);
-                {
-                    Size bSize = TextRenderer.MeasureText(BadgeText, fBadge);
-                    int bWidth = bSize.Width + Dpi.Px(14);
-                    int bHeight = Dpi.Px(22);
-                    int bX = Width - bWidth - Dpi.Px(18);
-                    int bY = Height / 2 - bHeight / 2;
-
-                    Rectangle bRect = new Rectangle(bX, bY, bWidth, bHeight);
-                    using (GraphicsPath bPath = Theme.CreateRoundedRectangle(bRect, Dpi.Px(6)))
-                    using (SolidBrush bBg = new SolidBrush(IsSelected ? Color.FromArgb(52, 42, 76) : Color.FromArgb(36, 40, 50)))
-                    using (Pen bPen = new Pen(IsSelected ? Theme.BrandPurple : Theme.BorderSubtle, 1f))
-                    {
-                        g.FillPath(bBg, bPath);
-                        g.DrawPath(bPen, bPath);
-                    }
-
-                    Color bTextCol = IsSelected ? Theme.BrandPurpleLight : Theme.TextSecondary;
-                    TextRenderer.DrawText(g, BadgeText, fBadge, new Rectangle(bX, bY, bWidth, bHeight), bTextCol, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
-                }
-            }
         }
     }
 }

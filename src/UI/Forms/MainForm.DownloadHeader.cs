@@ -26,13 +26,24 @@ namespace Stash
 
         private void UpdateHeaderSettings()
         {
-            DownloadKind kind = settings.SelectedKind;
-            string first = IsTranscriptMode ? CaptionLanguageName(settings.TranscriptLanguage) : FormatShortNames[settings.FormatIndex];
-            string second = kind == DownloadKind.Video ? QualityNames[settings.QualityIndex] :
-                IsTranscriptMode ? TranscriptFormatNames[(int)settings.TranscriptFormat] : null;
-            linkBar.ShowSettings(kind, first, second, GetFolderShortDisplayName(settings.CurrentOutputFolder));
-            appToolTip.SetToolTip(linkBar.FormatAnchor, IsTranscriptMode ? first : null);
+            string summary = GetDownloadSummary();
+            linkBar.ShowSettings(summary, GetFolderShortDisplayName(settings.CurrentOutputFolder));
+            appToolTip.SetToolTip(linkBar.ChoicesAnchor, summary);
             appToolTip.SetToolTip(linkBar.FolderAnchor, settings.CurrentOutputFolder);
+        }
+
+        // What the next download will be, for example "Video · MP4 · 1080p".
+        private string GetDownloadSummary()
+        {
+            switch (settings.SelectedKind)
+            {
+                case DownloadKind.Transcript:
+                    return "Transcript  ·  " + CaptionLanguageName(settings.TranscriptLanguage) + "  ·  " + TranscriptFormatNames[(int)settings.TranscriptFormat];
+                case DownloadKind.Audio:
+                    return "Audio  ·  " + FormatShortNames[settings.FormatIndex];
+                default:
+                    return "Video  ·  " + FormatShortNames[settings.FormatIndex] + "  ·  " + QualityNames[settings.QualityIndex];
+            }
         }
 
         private static string CaptionLanguageName(string code)
@@ -43,50 +54,162 @@ namespace Stash
             catch (CultureNotFoundException) { return code; }
         }
 
-        private void ShowPrimaryChoice()
+        // Type, format and quality in one popup under the options chip. Switching the type or
+        // format rebuilds the popup in place, since each type has its own choices.
+        private void ShowOptionsPopup()
         {
-            if (IsTranscriptMode)
+            Control anchor = linkBar.ChoicesAnchor;
+            Panel container = Theme.CreatePopupPanel(Dpi.Px(320), Dpi.Px(100));
+            BufferedDropDown popup = BufferedDropDown.Create(container, true);
+            Action rebuild = null;
+            rebuild = () =>
             {
-                ShowCaptionLanguages();
-                return;
-            }
-            using (HeaderChoices choices = new HeaderChoices(linkBar.FormatAnchor))
+                if (container.IsDisposed) return;
+                container.SuspendLayout();
+                List<Control> old = new List<Control>();
+                foreach (Control control in container.Controls) old.Add(control);
+                container.Controls.Clear();
+                foreach (Control control in old) control.Dispose();
+                int bottom = FillOptionsPanel(container, popup, rebuild);
+                container.Height = bottom + Dpi.Px(10);
+                container.ResumeLayout();
+                popup.FitContent(container.Size);
+                container.Invalidate(true);
+            };
+            rebuild();
+            popup.Closed += (s, e) =>
             {
-                bool video = settings.SelectedKind == DownloadKind.Video;
-                int first = video ? (int)DownloadMode.BestVideoAndAudioMp4 : (int)DownloadMode.BestAudioOnlyMp3;
-                int last = video ? (int)DownloadMode.BestVideoAndAudioMkv : (int)DownloadMode.BestAudioOnlyWav;
-                for (int i = first; i <= last; i++)
-                {
-                    int index = i;
-                    choices.Add(FormatShortNames[i], settings.FormatIndex == i, () => settings.FormatIndex = index);
-                }
-                choices.ShowAndSave(this);
-            }
+                linkBar.SetChipOpen(anchor, false);
+                if (!IsDisposed && IsHandleCreated) BeginInvoke((Action)popup.Dispose);
+            };
+            linkBar.SetChipOpen(anchor, true);
+            popup.Show(anchor, new Point(0, anchor.Height + Dpi.Px(6)));
         }
 
-        private void ShowDetailChoice()
+        private int FillOptionsPanel(Panel container, BufferedDropDown popup, Action rebuild)
         {
-            using (HeaderChoices choices = new HeaderChoices(linkBar.DetailAnchor))
+            int pad = Dpi.Px(12);
+            int width = container.Width - pad * 2;
+            int y = Dpi.Px(6);
+            Func<string, int> heading = text =>
             {
-                bool transcript = IsTranscriptMode;
-                string[] names = transcript ? TranscriptFormatNames : QualityNames;
-                int selected = transcript ? (int)settings.TranscriptFormat : settings.QualityIndex;
-                for (int i = 0; i < names.Length; i++)
+                Label label = new Label
                 {
-                    int index = i;
-                    choices.Add(names[i], selected == i, () =>
-                    {
-                        if (transcript) settings.TranscriptFormat = (TranscriptFormat)index;
-                        else settings.QualityIndex = index;
-                    });
-                }
-                choices.ShowAndSave(this);
+                    Text = text.ToUpperInvariant(), AutoSize = false, UseMnemonic = false,
+                    Font = Theme.GetFont("Segoe UI Semibold", 7.6F), ForeColor = Theme.TextMuted, BackColor = Theme.BgSurface,
+                    TextAlign = ContentAlignment.BottomLeft, Location = new Point(pad, y), Size = new Size(width, Dpi.Px(22))
+                };
+                container.Controls.Add(label);
+                return label.Bottom + Dpi.Px(5);
+            };
+            Action saved = () =>
+            {
+                settings.Save();
+                UpdateHeaderSettings();
+                RefreshCaptionPreview();
+            };
+
+            DownloadKind kind = settings.SelectedKind;
+            y = heading("Download");
+            SegmentedChoice kinds = new SegmentedChoice(new[] { "Video", "Audio", "Transcript" }, (int)kind)
+            {
+                Location = new Point(pad, y), Width = width, AccessibleName = "Download type"
+            };
+            kinds.SelectionChanged += index =>
+            {
+                settings.SelectedKind = (DownloadKind)index;
+                saved();
+                BeginInvoke(rebuild);
+            };
+            container.Controls.Add(kinds);
+            y = kinds.Bottom + Dpi.Px(8);
+
+            if (kind == DownloadKind.Transcript)
+            {
+                y = heading("Language");
+                PopupMenuRow language = new PopupMenuRow(CaptionLanguageName(settings.TranscriptLanguage), "Change   ▸", null, false)
+                {
+                    Location = new Point(Dpi.Px(8), y), Width = container.Width - Dpi.Px(16), Height = Dpi.Px(32)
+                };
+                language.MouseDown += (s, e) =>
+                {
+                    if (e.Button != MouseButtons.Left) return;
+                    popup.Close();
+                    BeginInvoke((Action)ShowCaptionLanguages);
+                };
+                container.Controls.Add(language);
+                y = language.Bottom + Dpi.Px(8);
+                y = heading("Format");
+                return AddOptionRows(container, popup, y, TranscriptFormatNames, null, (int)settings.TranscriptFormat, index =>
+                {
+                    settings.TranscriptFormat = (TranscriptFormat)index;
+                    saved();
+                });
             }
+
+            bool video = kind == DownloadKind.Video;
+            int first = video ? (int)DownloadMode.BestVideoAndAudioMp4 : (int)DownloadMode.BestAudioOnlyMp3;
+            int last = video ? (int)DownloadMode.BestVideoAndAudioMkv : (int)DownloadMode.BestAudioOnlyWav;
+            string[] formats = new string[last - first + 1];
+            for (int i = first; i <= last; i++) formats[i - first] = FormatShortNames[i];
+            y = heading("Format");
+            SegmentedChoice format = new SegmentedChoice(formats, Math.Max(0, Math.Min(formats.Length - 1, settings.FormatIndex - first)))
+            {
+                Location = new Point(pad, y), Width = width, AccessibleName = "Format"
+            };
+            format.SelectionChanged += index =>
+            {
+                settings.FormatIndex = first + index;
+                saved();
+                // MP4 and MKV differ in which qualities are converted to H.264.
+                if (video) BeginInvoke(rebuild);
+            };
+            container.Controls.Add(format);
+            y = format.Bottom + Dpi.Px(8);
+            if (!video) return y;
+
+            // YouTube has no H.264 above 1080p, so compatible MP4 at these qualities is converted after downloading.
+            bool converts = settings.CompatibleVideo && settings.VideoFormat == DownloadMode.BestVideoAndAudioMp4;
+            string[] badges = new string[QualityNames.Length];
+            if (converts)
+            {
+                badges[0] = "May convert";
+                badges[1] = badges[2] = "Converts to H.264";
+            }
+            y = heading("Quality");
+            return AddOptionRows(container, popup, y, QualityNames, badges, settings.QualityIndex, index =>
+            {
+                settings.QualityIndex = index;
+                saved();
+            });
+        }
+
+        // A list of choices; picking one saves it and closes the popup.
+        private int AddOptionRows(Panel container, BufferedDropDown popup, int top, string[] names, string[] badges, int selected, Action<int> choose)
+        {
+            int pad = Dpi.Px(8);
+            int rowHeight = Dpi.Px(32);
+            for (int i = 0; i < names.Length; i++)
+            {
+                int index = i;
+                PopupMenuRow row = new PopupMenuRow(names[i], badges == null ? null : badges[i], null, i == selected)
+                {
+                    Location = new Point(pad, top + i * rowHeight), Width = container.Width - pad * 2, Height = rowHeight
+                };
+                row.MouseDown += (s, e) =>
+                {
+                    if (e.Button != MouseButtons.Left) return;
+                    popup.Close();
+                    choose(index);
+                };
+                container.Controls.Add(row);
+            }
+            return top + names.Length * rowHeight;
         }
 
         private void ShowCaptionLanguages()
         {
-            using (HeaderChoices choices = new HeaderChoices(linkBar.FormatAnchor))
+            using (HeaderChoices choices = new HeaderChoices(linkBar.ChoicesAnchor))
             {
                 bool hasOriginal = captionSource == null || TranscriptCaptions.Select(captionSource, null) != null;
                 choices.Add(hasOriginal ? "Original" : "Original (unavailable)", settings.TranscriptLanguage == null,
@@ -128,9 +251,11 @@ namespace Stash
             popup = BufferedDropDown.Create(content, true);
             popup.Closed += (s, e) =>
             {
+                linkBar.SetChipOpen(anchor, false);
                 if (!IsDisposed && IsHandleCreated) BeginInvoke((Action)popup.Dispose);
             };
-            popup.Show(anchor, new Point(anchor.Width - popup.Width, anchor.Height + Dpi.Px(5)));
+            linkBar.SetChipOpen(anchor, true);
+            popup.Show(anchor, new Point(0, anchor.Height + Dpi.Px(6)));
         }
 
         // The header's format, quality and caption-language menus. They use the same owner-drawn

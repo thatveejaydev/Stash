@@ -13,6 +13,8 @@ namespace Stash
         public Color HoverColor { get; set; }
         public Color BorderColor { get; set; }
         public int CornerRadius { get; set; }
+        // Paints the area outside the rounded corners; empty uses the parent's color.
+        public Color SurroundColor { get; set; }
         private bool isHovered = false;
         private bool isPressed = false;
 
@@ -65,7 +67,7 @@ namespace Stash
             g.SmoothingMode = SmoothingMode.AntiAlias;
             g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
 
-            Color parentColor = Parent != null ? Parent.BackColor : Theme.BgWindow;
+            Color parentColor = SurroundColor != Color.Empty ? SurroundColor : Parent != null ? Parent.BackColor : Theme.BgWindow;
             using (SolidBrush clearBrush = new SolidBrush(parentColor))
             {
                 g.FillRectangle(clearBrush, ClientRectangle);

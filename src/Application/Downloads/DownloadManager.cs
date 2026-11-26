@@ -511,6 +511,9 @@ namespace Stash
                 item.Speed = "—";
                 item.Eta = "—";
                 NotifyChanged();
+                if (item.Mode == DownloadMode.BestVideoAndAudioMp4 && item.CompatibleVideo &&
+                    item.CompletedDetails != null && !string.IsNullOrEmpty(ffmpeg))
+                    await ConvertToCompatibleMp4Async(item, execution, ffmpeg, token);
                 try { await StorageFileService.CleanupPartialFilesForItemAsync(item); }
                 catch (Exception cleanupError) { ReportError(item, "Temporary file cleanup failed", cleanupError); }
                 token.ThrowIfCancellationRequested();
@@ -527,6 +530,153 @@ namespace Stash
                 Fail(item, "Engine exit code: " + exitCode);
                 WriteLog(string.Format("[{0}] Failed with exit code {1}", item.Id, exitCode));
             }
+        }
+
+        // AV1/VP9 video and Opus/Vorbis audio are rejected inside MP4 by many editors (Premiere among them)
+        // and older players. Only what needs it is re-encoded, at visually lossless quality; everything else,
+        // including cover art, subtitles and chapters, is copied. A failed conversion keeps the original file
+        // and never fails the download.
+        private async Task ConvertToCompatibleMp4Async(DownloadQueueItem item, Execution execution, string ffmpeg, CancellationToken token)
+        {
+            CompletedDownloadDetails details = item.CompletedDetails;
+            string source = item.OutputFilePath;
+            bool video = CompatibleVideo.NeedsVideoConversion(details);
+            bool audio = details.HasNonAacAudio;
+            string codecName = CompletedDownloadDetails.GetVideoCodecName(details.VideoCodec);
+            if (video && details.IsHdr)
+            {
+                video = false;
+                RaiseWarning(item, "This video is only available in HDR, so it was kept as " + codecName +
+                    ". Converting it to H.264 would wash out its colours.");
+            }
+            if ((!video && !audio) || string.IsNullOrEmpty(source) || !File.Exists(source)) return;
+
+            // The converted copy is written next to the original before replacing it. Visually lossless H.264
+            // is usually 2-3x the size of AV1/VP9, so check up front instead of failing near the end.
+            long sourceSize = new FileInfo(source).Length;
+            long needed = (long)(sourceSize * (video ? 3.0 : 1.1)) + 256L * 1024 * 1024;
+            long available = FreeSpace(item.OutputFolder);
+            if (available >= 0 && available < needed)
+            {
+                RaiseWarning(item, string.Format(System.Globalization.CultureInfo.InvariantCulture,
+                    "Not enough free space to convert {0} (about {1:0.#} GB needed, {2:0.#} GB free), so the original file was kept.",
+                    video ? "the video to H.264" : "the audio to AAC", needed / 1e9, available / 1e9));
+                return;
+            }
+
+            StorageFileService.CreateTemporaryFolder(item);
+            string converted = Path.Combine(item.TemporaryFolder, CompatibleVideo.TemporaryFileName);
+            H264Encoder? encoder = null;
+            if (video)
+            {
+                item.StatusText = "Preparing H.264 conversion";
+                NotifyChanged();
+                encoder = await SelectH264EncoderAsync(item, ffmpeg, token);
+            }
+            int exitCode = await RunConversionAsync(item, execution, ffmpeg, source, converted, encoder, audio, token);
+            if (exitCode != 0 && encoder.HasValue && encoder.Value != H264Encoder.Software)
+            {
+                // A GPU encoder can still fail on unusual input (size limits, driver resets); the CPU always works.
+                WriteLog(string.Format("[{0}] {1} conversion failed; retrying on the CPU.", item.Id, CompatibleVideo.GetEncoderName(encoder.Value)));
+                encoder = H264Encoder.Software;
+                exitCode = await RunConversionAsync(item, execution, ffmpeg, source, converted, encoder, audio, token);
+            }
+            item.ProgressPercent = 100;
+            item.Speed = "—";
+            item.Eta = "—";
+            item.StatusText = "Finalizing output";
+            try
+            {
+                if (exitCode != 0 || !File.Exists(converted)) throw new IOException("FFmpeg exit code " + exitCode + ".");
+                File.Replace(converted, source, null);
+                item.CompletedDetails = details.WithCodecs(video ? "avc1" : details.VideoCodec, audio ? "mp4a" : details.AudioCodec);
+                WriteLog(string.Format("[{0}] Converted to {1}.", item.Id, video ? "H.264 + " + (audio ? "AAC" : "original AAC") : "AAC audio"));
+            }
+            catch (Exception ex)
+            {
+                // The temporary folder cleanup that follows removes any half-written file.
+                ReportError(item, "Conversion to a compatible MP4 failed; the original file was kept", ex);
+                RaiseWarning(item, video
+                    ? "Could not convert the video to H.264, so the original " + codecName + " file was kept."
+                    : "Could not convert the audio to AAC, so the original audio was kept.");
+            }
+            NotifyChanged();
+        }
+
+        private async Task<int> RunConversionAsync(DownloadQueueItem item, Execution execution, string ffmpeg, string source,
+            string converted, H264Encoder? encoder, bool audio, CancellationToken token)
+        {
+            item.StatusText = encoder.HasValue ? "Converting to H.264" : "Converting audio to AAC";
+            item.ProgressPercent = 0;
+            item.Speed = "—";
+            item.Eta = "—";
+            NotifyChanged();
+            double duration = item.CompletedDetails.DurationSeconds ?? 0;
+            string arguments = CompatibleVideo.BuildConversionArguments(source, converted, encoder, audio);
+            WriteLog(string.Format("[{0}] ffmpeg ({1}) {2}", item.Id,
+                encoder.HasValue ? CompatibleVideo.GetEncoderName(encoder.Value) : "audio only", arguments));
+            string errors = "";
+            double encoded = 0, speed = 0;
+            int exitCode = await processRunner.RunAsync(ffmpeg, arguments, token, line =>
+            {
+                if (!CompatibleVideo.ParseProgressLine(line, ref encoded, ref speed)) return;
+                double position = encoded, rate = speed;
+                context.Post(_ => UpdateConversionProgress(item, execution, position, rate, duration), null);
+            }, line => errors = AppendEngineError(errors, line));
+            token.ThrowIfCancellationRequested();
+            if (exitCode != 0)
+                ReportError(item, "FFmpeg conversion failed", new IOException("Exit code " + exitCode + ".\n" + errors.Trim()));
+            return exitCode;
+        }
+
+        private void UpdateConversionProgress(DownloadQueueItem item, Execution execution, double encoded, double speed, double duration)
+        {
+            Execution current;
+            if (stopping || !running.TryGetValue(item, out current) || current != execution ||
+                execution.Cancellation.IsCancellationRequested || item.Status != QueueItemStatus.Merging) return;
+            if (duration > 0) item.ProgressPercent = Math.Max(0, Math.Min(99.9, encoded / duration * 100));
+            item.Speed = speed > 0 ? speed.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) + "× speed" : "—";
+            item.Eta = speed > 0 && duration > 0 ? CompatibleVideo.FormatRemaining((duration - encoded) / speed) : "—";
+            if (ProgressChanged != null) ProgressChanged();
+        }
+
+        // Picks the first hardware H.264 encoder that really works on this PC, once per session.
+        private H264Encoder? selectedEncoder;
+        private string selectedEncoderFfmpeg;
+
+        private async Task<H264Encoder> SelectH264EncoderAsync(DownloadQueueItem item, string ffmpeg, CancellationToken token)
+        {
+            if (selectedEncoder.HasValue && selectedEncoderFfmpeg == ffmpeg) return selectedEncoder.Value;
+            H264Encoder chosen = H264Encoder.Software;
+            foreach (H264Encoder candidate in CompatibleVideo.HardwareEncoders)
+            {
+                int exitCode;
+                using (CancellationTokenSource timeout = CancellationTokenSource.CreateLinkedTokenSource(token))
+                {
+                    timeout.CancelAfter(15000);
+                    try { exitCode = await processRunner.RunAsync(ffmpeg, CompatibleVideo.BuildProbeArguments(candidate), timeout.Token, null, null); }
+                    catch (OperationCanceledException) { token.ThrowIfCancellationRequested(); exitCode = -1; }
+                    catch (Exception ex) { ReportError(item, "H.264 encoder check failed", ex); exitCode = -1; }
+                }
+                token.ThrowIfCancellationRequested();
+                if (exitCode == 0) { chosen = candidate; break; }
+            }
+            selectedEncoder = chosen;
+            selectedEncoderFfmpeg = ffmpeg;
+            WriteLog("H.264 conversion uses the " + CompatibleVideo.GetEncoderName(chosen) + ".");
+            return chosen;
+        }
+
+        // Free bytes on the volume holding a folder, or -1 when unknown. Replaceable in tests.
+        internal Func<string, long> FreeSpace = StorageFileService.GetAvailableFreeSpace;
+
+        // Shown to the user; the download itself still completes.
+        internal event Action<DownloadQueueItem, string> Warning;
+
+        private void RaiseWarning(DownloadQueueItem item, string message)
+        {
+            WriteLog(string.Format("[{0}] {1}", item.Id, message));
+            if (!stopping && Warning != null) Warning(item, message);
         }
 
         // Runs once the engine has released the finished file, so the active download is never disturbed.

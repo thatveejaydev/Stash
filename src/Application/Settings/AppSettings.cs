@@ -96,6 +96,8 @@ namespace Stash
         public int ConcurrentFragments { get; set; }
         public bool EmbedSubtitles { get; set; }
         public bool IncludeAutoCaptions { get; set; }
+        // MP4 downloads are converted to H.264 + AAC when the site only offers AV1/VP9 or other audio.
+        public bool CompatibleVideo { get; set; }
         internal CookieBrowser BrowserCookies { get; set; }
         internal FileNameStyle FileNameStyle { get; set; }
         public bool WatchClipboard { get; set; }
@@ -121,6 +123,7 @@ namespace Stash
             ConcurrentFragments = 8; // Default 8x Multi-Connection Turbo
             EmbedSubtitles = true;
             IncludeAutoCaptions = true;
+            CompatibleVideo = true;
         }
 
         public void AddFolderToHistory(string folder)
@@ -249,6 +252,8 @@ namespace Stash
                         s.EmbedSubtitles = parsedBool;
                     else if (key == "IncludeAutoCaptions" && bool.TryParse(val, out parsedBool))
                         s.IncludeAutoCaptions = parsedBool;
+                    else if (key == "CompatibleVideo" && bool.TryParse(val, out parsedBool))
+                        s.CompatibleVideo = parsedBool;
                     else if (key == "BrowserCookies" && Enum.TryParse(val, true, out parsedBrowser) &&
                         Enum.IsDefined(typeof(CookieBrowser), parsedBrowser))
                         s.BrowserCookies = parsedBrowser;
@@ -293,6 +298,7 @@ namespace Stash
                 sb.AppendLine("ConcurrentFragments=" + ConcurrentFragments);
                 sb.AppendLine("EmbedSubtitles=" + EmbedSubtitles);
                 sb.AppendLine("IncludeAutoCaptions=" + IncludeAutoCaptions);
+                sb.AppendLine("CompatibleVideo=" + CompatibleVideo);
                 sb.AppendLine("BrowserCookies=" + BrowserCookies);
                 sb.AppendLine("FileNameStyle=" + FileNameStyle);
                 sb.AppendLine("WatchClipboard=" + WatchClipboard);

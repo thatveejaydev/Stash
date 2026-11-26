@@ -174,8 +174,14 @@ namespace Stash
                     return string.IsNullOrEmpty(status) || status == "Queued" ? "Waiting to start" : status + "…";
                 case QueueItemStatus.Paused:
                     return percent > 0 ? string.Format("Paused  ·  {0:0}%", percent) : "Paused";
-                case QueueItemStatus.FetchingInfo:
                 case QueueItemStatus.Merging:
+                    if (status.StartsWith("Converting", StringComparison.Ordinal) && item.Speed != "—")
+                    {
+                        string converting = string.Format("{0}  ·  {1:0}%  ·  {2}", status, percent, item.Speed);
+                        return item.Eta != "—" ? converting + "  ·  " + item.Eta + " left" : converting;
+                    }
+                    return status + "…";
+                case QueueItemStatus.FetchingInfo:
                     return status + "…";
                 default:
                     if (status == "Checking source" || status == "Preparing files" || status == "Pausing" || status == "Cancelling")

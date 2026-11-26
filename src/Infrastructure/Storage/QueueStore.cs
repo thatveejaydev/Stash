@@ -42,6 +42,9 @@ namespace Stash
             public string TemporaryFolder { get; set; }
             public string CustomBaseFileName { get; set; }
             public string PendingRenameBaseName { get; set; }
+            public bool? CompatibleVideo { get; set; }
+            // Duration, resolution, frame rate and codecs of a finished download.
+            public string Media { get; set; }
             public bool MetadataResolved { get; set; }
             public bool Completed { get; set; }
             public double ProgressPercent { get; set; }
@@ -70,7 +73,7 @@ namespace Stash
                     ConcurrentFragments = item.ConcurrentFragments, BadgeLabel = item.BadgeLabel,
                     OutputFolder = item.OutputFolder, TemporaryFolder = item.TemporaryFolder,
                     CustomBaseFileName = item.CustomBaseFileName,
-                    PendingRenameBaseName = done ? null : item.PendingRenameBaseName, MetadataResolved = item.MetadataResolved,
+                    PendingRenameBaseName = done ? null : item.PendingRenameBaseName, CompatibleVideo = item.CompatibleVideo, Media = done && item.CompletedDetails != null ? item.CompletedDetails.Serialize() : null, MetadataResolved = item.MetadataResolved,
                     Completed = done, ProgressPercent = item.ProgressPercent, OutputFilePath = item.OutputFilePath,
                     Thumbnail = item.ThumbnailUri == null ? null : item.ThumbnailUri.AbsoluteUri
                 });
@@ -133,6 +136,8 @@ namespace Stash
                     item.TemporaryFolder = Path.GetFullPath(record.TemporaryFolder);
                 item.CustomBaseFileName = record.CustomBaseFileName;
                 item.MetadataResolved = record.MetadataResolved;
+                // Queues saved before this option existed default to compatible video, like new downloads.
+                item.CompatibleVideo = record.CompatibleVideo ?? true;
                 // A pending rename is only kept when it is still a usable file name.
                 if (!record.Completed && !string.IsNullOrWhiteSpace(record.PendingRenameBaseName) &&
                     StorageFileService.SanitizeFileName(record.PendingRenameBaseName) == record.PendingRenameBaseName &&
@@ -145,6 +150,7 @@ namespace Stash
                     item.ThumbnailUri = thumbnail;
                 if (record.Completed)
                 {
+                    item.CompletedDetails = CompletedDownloadDetails.Parse(record.Media);
                     item.Status = QueueItemStatus.Completed;
                     item.StatusText = "Completed";
                     item.ProgressPercent = 100;

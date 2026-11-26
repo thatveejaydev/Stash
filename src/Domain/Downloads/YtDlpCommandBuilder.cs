@@ -75,7 +75,7 @@ namespace Stash
             {
                 switch (mode)
                 {
-                    case DownloadMode.BestAudioOnlyMp3: formatPart = "MP3 • 320K"; break;
+                    case DownloadMode.BestAudioOnlyMp3: formatPart = "MP3 • BEST VBR"; break;
                     case DownloadMode.BestAudioOnlyM4a: formatPart = "M4A • BEST"; break;
                     case DownloadMode.BestAudioOnlyFlac: formatPart = "FLAC • LOSSLESS"; break;
                     case DownloadMode.BestAudioOnlyWav: formatPart = "WAV • 16-BIT PCM"; break;
@@ -156,7 +156,7 @@ namespace Stash
             args.Append(BuildBrowserCookieArguments(item.BrowserCookies));
             args.Append("--paths " + CommandLine.Quote("home:" + Path.GetFullPath(item.OutputFolder)) + " --paths " + CommandLine.Quote("temp:" + item.TemporaryFolder) + " ");
             args.Append("--print \"after_move:STASH_FINAL:%(filepath)s\" --no-simulate ");
-            args.Append("--print \"after_move:STASH_MEDIA:%(duration)s|%(width)s|%(height)s|%(fps)s|%(ext)s\" ");
+            args.Append("--print \"after_move:STASH_MEDIA:%(duration)s|%(width)s|%(height)s|%(fps)s|%(ext)s|%(vcodec)s|%(acodec)s|%(dynamic_range)s\" ");
             args.Append("--print \"before_dl:STASH_THUMBNAIL:%(thumbnail)s\" ");
             args.Append("--newline --no-colors --progress --no-playlist --continue --windows-filenames --trim-filenames 120 ");
             args.Append("--progress-template \"download:STASH_PROGRESS:%(info.vcodec)s|%(info.acodec)s|%(progress._percent_str)s|%(progress._speed_str)s|%(progress._eta_str)s\" ");
@@ -179,12 +179,18 @@ namespace Stash
             {
                 case DownloadMode.BestVideoAndAudioMp4:
                 {
-                    // Adaptive Smart Muxing Without Re-encoding:
-                    // 1) For <= 1080p caps: prioritize native H.264 (avc) + AAC (mp4a/m4a) for instant 1-second FFmpeg stream copy and universal compatibility, with safe fallbacks.
-                    // 2) For Best / 1440p / 4K: rank resolution first, then use yt-dlp's codec order (AV1 before VP9).
+                    // 1) For <= 1080p caps: prioritize native H.264 (avc) + AAC (mp4a/m4a) so FFmpeg only stream-copies, with safe fallbacks.
+                    // 2) For Best / 1440p / 4K: rank resolution first, then prefer H.264 at that resolution. Above 1080p
+                    //    YouTube only offers AV1/VP9. With compatible video on, those are converted to H.264 after the
+                    //    download, so an SDR source is preferred (HDR cannot be converted without washed-out colours).
+                    //    With it off, yt-dlp's own codec order (AV1 before VP9) keeps the smallest files.
                     // Prefer native AAC audio for the MP4 mux.
                     string mp4Filter;
                     string mp4Sort;
+                    string codecSort = item.CompatibleVideo ? "vcodec:h264" : "vcodec";
+                    string sdrFirst = !item.CompatibleVideo ? "" : heightCap > 0
+                        ? string.Format("bv*[height<={0}][dynamic_range=SDR]+ba[acodec^=mp4a]/", heightCap)
+                        : "bv*[dynamic_range=SDR]+ba[acodec^=mp4a]/";
                     if (heightCap > 0 && heightCap <= 1080)
                     {
                         mp4Filter = string.Format(
@@ -194,15 +200,15 @@ namespace Stash
                     }
                     else if (heightCap > 1080)
                     {
-                        mp4Filter = string.Format(
+                        mp4Filter = sdrFirst + string.Format(
                             "bv*[height<={0}]+ba[acodec^=mp4a]/bv*[height<={0}]+ba[ext=m4a]/bv*[height<={0}]+ba/b[height<={0}]/bv*+ba/b",
                             heightCap);
-                        mp4Sort = string.Format("res:{0},vcodec,acodec:aac,ext:mp4:m4a", heightCap);
+                        mp4Sort = string.Format("res:{0},{1},acodec:aac,ext:mp4:m4a", heightCap, codecSort);
                     }
                     else
                     {
-                        mp4Filter = "bv*+ba[acodec^=mp4a]/bv*+ba[ext=m4a]/bv*+ba/b";
-                        mp4Sort = "res,vcodec,acodec:aac,ext:mp4:m4a";
+                        mp4Filter = sdrFirst + "bv*+ba[acodec^=mp4a]/bv*+ba[ext=m4a]/bv*+ba/b";
+                        mp4Sort = "res," + codecSort + ",acodec:aac,ext:mp4:m4a";
                     }
                     args.AppendFormat("-f \"{0}\" -S \"{1}\" --merge-output-format mp4 ", mp4Filter, mp4Sort);
                     break;

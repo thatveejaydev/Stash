@@ -97,7 +97,7 @@ namespace Stash
             foreach (string playlist in playlists)
             {
                 if (silent) { Activate(); }
-                using (PlaylistPromptDialog dlg = new PlaylistPromptDialog(playlist, ytDlpPath, settings.BrowserCookies))
+                using (PlaylistPromptDialog dlg = new PlaylistPromptDialog(playlist, ytDlpPath, settings.BrowserCookies, ffmpegPath, IsAlreadyQueued))
                 {
                     if (dlg.ShowDialog(this) != DialogResult.OK ||
                         !QueueUrls(dlg.ResultUrls, dlg.ResultTitles, dlg.ResultIds))
@@ -176,6 +176,7 @@ namespace Stash
 
                 item.EmbedSubtitles = settings.EmbedSubtitles;
                 item.IncludeAutoCaptions = settings.IncludeAutoCaptions;
+                item.CompatibleVideo = settings.CompatibleVideo;
                 if (mode == DownloadMode.TranscriptOnly)
                 {
                     item.TranscriptLanguage = settings.TranscriptLanguage;
@@ -249,7 +250,7 @@ namespace Stash
             string summary = total == 0 ? "" : total == 1 ? "1 item" : total + " items";
             if (running > 0) summary += "  ·  " + running + " downloading";
             if (failed > 0) summary += "  ·  " + failed + " failed";
-            lblQueueSummary.Text = summary;
+            linkBar.ShowQueueSummary(summary);
 
             int busy = running + waiting;
             IntPtr window = IsHandleCreated ? Handle : IntPtr.Zero;
@@ -587,10 +588,7 @@ namespace Stash
         {
             if (IsDisposed || !IsHandleCreated || notice == null) return;
             if (InvokeRequired) { BeginInvoke((Action<string>)ShowNotice, text); return; }
-            notice.Text = text;
-            notice.Visible = true;
-            noticeTimer.Stop();
-            noticeTimer.Start();
+            notice.Show(text);
         }
 
         private void SaveQueue()
@@ -641,7 +639,6 @@ namespace Stash
             progressRefreshTimer.Dispose();
             AppLog.Connect(null);
             logWriter.Dispose();
-            noticeTimer.Dispose();
             base.OnFormClosed(e);
         }
     }

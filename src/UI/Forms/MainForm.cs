@@ -11,14 +11,10 @@ namespace Stash
     {
         private AppSettings settings;
 
-        // Header, queue and footer
+        // Header and queue
         private LinkInputBar linkBar;
         private QueueListControl queueListView;
-        private Label lblToolsStatus;
-        private Label lblQueueSummary;
-        private IconButton btnCookies;
-        private IconButton btnInformation;
-        private Label notice;
+        private NoticeToast notice;
         private ToolTip appToolTip;
 
         private readonly QueueStore queueStore = new QueueStore(AppPaths.Current.QueuePath);
@@ -36,7 +32,6 @@ namespace Stash
         private bool shutdownComplete;
         private readonly Timer progressRefreshTimer = new Timer { Interval = 200 };
         private bool progressRefreshPending;
-        private readonly Timer noticeTimer = new Timer { Interval = 5000 };
 
         private string binFolder;
         private string ytDlpPath;
@@ -67,7 +62,7 @@ namespace Stash
             downloadManager.Log += AppendLog;
             downloadManager.ErrorLog += logWriter.WriteError;
             downloadManager.PendingRenameFailed += OnPendingRenameFailed;
-            noticeTimer.Tick += (sender, args) => { noticeTimer.Stop(); notice.Visible = false; };
+            downloadManager.Warning += (item, message) => ShowNotice(message);
             FitInitialWindowToScreen();
             CheckToolsStatus();
             RestoreQueue();
@@ -104,7 +99,7 @@ namespace Stash
                 if (item.Status != QueueItemStatus.Completed || item.Mode == DownloadMode.TranscriptOnly ||
                     string.IsNullOrEmpty(item.OutputFilePath)) continue;
                 DownloadQueueItem current = item;
-                CompletedDownloadDetails.ReadFileAsync(current.OutputFilePath, null).ContinueWith(task =>
+                CompletedDownloadDetails.ReadFileAsync(current.OutputFilePath, current.CompletedDetails).ContinueWith(task =>
                 {
                     if (task.Status != System.Threading.Tasks.TaskStatus.RanToCompletion || IsDisposed) return;
                     current.CompletedDetails = task.Result;
@@ -311,8 +306,8 @@ namespace Stash
             Panel header = new Panel
             {
                 Dock = DockStyle.Top,
-                Height = Dpi.Px(100),
-                Padding = new Padding(Dpi.Px(20), Dpi.Px(12), Dpi.Px(20), 0),
+                Height = Dpi.Px(110),
+                Padding = new Padding(Dpi.Px(20), Dpi.Px(14), Dpi.Px(20), 0),
                 BackColor = Theme.BgTopBar
             };
             header.Paint += (s, e) =>
@@ -325,26 +320,19 @@ namespace Stash
             AcceptButton = linkBar.DownloadAction;
             linkBar.SubmitRequested += SubmitLink;
             linkBar.LinkChanged += (s, e) => RefreshCaptionPreview();
-            linkBar.ModeChanged += kind =>
-            {
-                settings.SelectedKind = kind;
-                settings.Save();
-                UpdateHeaderSettings();
-                RefreshCaptionPreview();
-            };
-            linkBar.FormatAnchor.Click += (s, e) => ShowPrimaryChoice();
-            linkBar.DetailAnchor.Click += (s, e) => ShowDetailChoice();
+            linkBar.ChoicesAnchor.Click += (s, e) => ShowOptionsPopup();
             linkBar.FolderAnchor.Click += (s, e) => ShowFolderPopup(linkBar.FolderAnchor);
             linkBar.OptionsAnchor.Click += (s, e) => ShowSettingsPopup(linkBar.OptionsAnchor);
+            linkBar.ToolsAnchor.Click += (s, e) => { if (!engineOperationRunning) RunEngineOperationAsync(false); };
             appToolTip.SetToolTip(linkBar.OptionsAnchor, "More options");
-            linkBar.SizeChanged += (s, e) => header.Height = header.Padding.Top + linkBar.Height + Dpi.Px(12);
+            linkBar.SizeChanged += (s, e) => header.Height = header.Padding.Top + linkBar.Height + Dpi.Px(14);
             header.Controls.Add(linkBar);
 
             // 2. Queue
             Panel pnlCenter = new Panel
             {
                 Dock = DockStyle.Fill,
-                Padding = new Padding(Dpi.Px(20), Dpi.Px(10), Dpi.Px(20), Dpi.Px(6)),
+                Padding = new Padding(Dpi.Px(20), Dpi.Px(12), Dpi.Px(20), Dpi.Px(12)),
                 BackColor = Theme.BgWindow
             };
             queueListView = new QueueListControl
@@ -374,86 +362,16 @@ namespace Stash
             queueListView.SectionActionRequested += HandleSectionAction;
             pnlCenter.Controls.Add(queueListView);
 
-            // 3. Footer: queue summary or engine status, notices, and quiet icon buttons.
-            TableLayoutPanel footer = new TableLayoutPanel
-            {
-                Dock = DockStyle.Bottom,
-                Height = Dpi.Px(40),
-                ColumnCount = 5,
-                RowCount = 1,
-                Padding = new Padding(Dpi.Px(20), Dpi.Px(4), Dpi.Px(14), Dpi.Px(4)),
-                BackColor = Theme.BgWindow
-            };
-            footer.Paint += (s, e) =>
-            {
-                using (Pen border = new Pen(Theme.BorderSubtle)) e.Graphics.DrawLine(border, 0, 0, footer.Width, 0);
-            };
-            footer.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-            footer.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-            footer.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
-            footer.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-            footer.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-
-            lblToolsStatus = new Label
-            {
-                AutoSize = true,
-                Anchor = AnchorStyles.Left,
-                Cursor = Cursors.Hand,
-                Font = Theme.GetFont("Segoe UI Semibold", 8.75F),
-                ForeColor = Theme.AccentWarning,
-                Margin = new Padding(0, 0, Dpi.Px(14), 0),
-                Visible = false,
-                UseMnemonic = false
-            };
-            lblToolsStatus.Click += BtnInstallTools_Click;
-
-            lblQueueSummary = new Label
-            {
-                AutoSize = true,
-                Anchor = AnchorStyles.Left,
-                Font = Theme.GetFont("Segoe UI", 8.75F),
-                ForeColor = Theme.TextMuted,
-                Margin = Padding.Empty,
-                UseMnemonic = false
-            };
-
-            notice = new Label
-            {
-                AutoSize = true,
-                Anchor = AnchorStyles.Left,
-                ForeColor = Theme.TextSecondary,
-                Font = Theme.GetFont("Segoe UI", 8.75F),
-                Visible = false,
-                Margin = new Padding(Dpi.Px(14), 0, 0, 0),
-                UseMnemonic = false
-            };
-
-            btnCookies = CreateFooterButton(IconKind.Cookie, "Browser cookies");
-            btnCookies.Click += (s, e) => ShowCookiesPopup();
-            btnInformation = CreateFooterButton(IconKind.Info, "About Stash, updates and download engines");
-            btnInformation.Click += async (s, e) => await ShowInformationAsync();
-
-            footer.Controls.Add(lblToolsStatus, 0, 0);
-            footer.Controls.Add(lblQueueSummary, 1, 0);
-            footer.Controls.Add(notice, 2, 0);
-            footer.Controls.Add(btnCookies, 3, 0);
-            footer.Controls.Add(btnInformation, 4, 0);
+            // Short notices float above the bottom of the queue instead of living in a footer.
+            notice = new NoticeToast();
+            pnlCenter.Controls.Add(notice);
+            pnlCenter.Resize += (s, e) => { if (notice.Visible) notice.Reposition(); };
 
             Controls.Add(pnlCenter);
-            Controls.Add(footer);
             Controls.Add(header);
             UpdateHeaderSettings();
             RefreshCaptionPreview();
-            UpdateBrowserCookiesTooltip();
             EnableLinkDrop(this);
         }
-
-        private IconButton CreateFooterButton(IconKind icon, string tooltip)
-        {
-            IconButton button = new IconButton(icon, tooltip) { Margin = new Padding(Dpi.Px(2), 0, 0, 0), Anchor = AnchorStyles.Right };
-            appToolTip.SetToolTip(button, tooltip);
-            return button;
-        }
-
     }
 }

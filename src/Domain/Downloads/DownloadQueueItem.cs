@@ -26,6 +26,8 @@ namespace Stash
         public string CustomBaseFileName { get; set; }
         // A rename chosen while the download was unfinished; applied to the finished file on completion.
         internal string PendingRenameBaseName { get; set; }
+        // MP4 only: convert AV1/VP9 video and non-AAC audio so the file opens in every editor and player.
+        internal bool CompatibleVideo { get; set; }
         internal string DisplayTitle { get { return PendingRenameBaseName ?? Title; } }
         public QueueItemStatus Status { get; internal set; }
         public string StatusText { get; internal set; }
@@ -65,6 +67,7 @@ namespace Stash
             OutputFolder = outputFolder;
             TemporaryFolder = System.IO.Path.Combine(System.IO.Path.GetFullPath(outputFolder), ".stash-temp-" + Guid.NewGuid().ToString("N"));
             CustomBaseFileName = null;
+            CompatibleVideo = true;
             Status = QueueItemStatus.Queued;
             StatusText = "Queued";
             ProgressPercent = 0.0;

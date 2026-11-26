@@ -47,7 +47,7 @@ namespace Stash
                 {
                     FileName = ytDlpPath,
                     Arguments = YtDlpCommandBuilder.BuildBrowserCookieArguments(browser) +
-                        "--flat-playlist --print \"%(playlist_title)s\t%(playlist_count)s\t%(id)s\t%(title)s\t%(url)s\" --no-warnings " +
+                        "--flat-playlist --print \"%(playlist_title)s\t%(playlist_count)s\t%(id)s\t%(title)s\t%(url)s\t%(duration|NA)s\t%(thumbnails.0.url|NA)s\" --no-warnings " +
                         CommandLine.Quote(playlistUrl),
                     UseShellExecute = false,
                     CreateNoWindow = true,
@@ -94,6 +94,26 @@ namespace Stash
             return info;
         }
 
+        private static readonly HashSet<string> UnavailableTitles = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "[Private video]", "[Deleted video]", "[Unavailable video]"
+        };
+
+        // The listed thumbnail, or YouTube's standard one for the id; only web links are used.
+        private static string GetEntryThumbnail(string listed, string id, string entryUrl)
+        {
+            Uri parsed;
+            if (!string.IsNullOrEmpty(listed) && listed != "NA" && Uri.TryCreate(listed, UriKind.Absolute, out parsed) &&
+                (parsed.Scheme == Uri.UriSchemeHttp || parsed.Scheme == Uri.UriSchemeHttps))
+                return listed;
+            Uri page;
+            if (!Uri.TryCreate(entryUrl, UriKind.Absolute, out page)) return null;
+            string host = page.Host.ToLowerInvariant();
+            bool youtube = host == "youtu.be" || host == "youtube.com" || host.EndsWith(".youtube.com");
+            return youtube && System.Text.RegularExpressions.Regex.IsMatch(id, "^[A-Za-z0-9_-]{11}$")
+                ? "https://i.ytimg.com/vi/" + id + "/mqdefault.jpg" : null;
+        }
+
         internal static void ParsePlaylistOutput(string raw, PlaylistInfo info)
         {
             if (string.IsNullOrWhiteSpace(raw)) return;
@@ -112,7 +132,8 @@ namespace Stash
 
                 string entryId = parts[2].Trim();
                 if (string.IsNullOrEmpty(entryId) || entryId == "NA" || !seen.Add(entryId)) continue;
-                string entryTitle = StorageFileService.SanitizeFileName(parts[3].Trim());
+                string rawTitle = parts[3].Trim();
+                string entryTitle = StorageFileService.SanitizeFileName(rawTitle);
                 string entryUrl = parts.Length >= 5 ? parts[4].Trim() : "";
                 Uri parsed;
                 if (string.IsNullOrEmpty(entryUrl) || entryUrl == "NA" || !Uri.TryCreate(entryUrl, UriKind.Absolute, out parsed) ||
@@ -121,11 +142,18 @@ namespace Stash
                     entryUrl = "https://www.youtube.com/watch?v=" + entryId;
                 }
 
+                double duration = 0;
+                bool hasDuration = parts.Length >= 6 && double.TryParse(parts[5].Trim(), System.Globalization.NumberStyles.Float,
+                    System.Globalization.CultureInfo.InvariantCulture, out duration) && duration > 0 && duration < 1e7;
                 info.Entries.Add(new PlaylistEntry
                 {
                     Id = entryId,
                     Title = string.IsNullOrEmpty(entryTitle) || entryTitle == "NA" ? entryId : entryTitle,
-                    Url = entryUrl
+                    Url = entryUrl,
+                    DurationSeconds = hasDuration ? (double?)duration : null,
+                    ThumbnailUrl = GetEntryThumbnail(parts.Length >= 7 ? parts[6].Trim() : null, entryId, entryUrl),
+                    // YouTube lists private and deleted videos with a placeholder title; they cannot be downloaded.
+                    Unavailable = UnavailableTitles.Contains(rawTitle)
                 });
             }
         }
@@ -136,6 +164,9 @@ namespace Stash
         public string Id { get; set; }
         public string Title { get; set; }
         public string Url { get; set; }
+        public double? DurationSeconds { get; set; }
+        public string ThumbnailUrl { get; set; }
+        public bool Unavailable { get; set; }
     }
 
     public class PlaylistInfo

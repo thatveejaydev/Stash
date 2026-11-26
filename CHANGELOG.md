@@ -1,5 +1,27 @@
 # Changelog
 
+## v0.2.10
+
+### New Features
+- **Choose Playlist Videos:** The playlist picker is now a list of every video with its thumbnail, number and length. Search by title, tick videos one by one, Shift+click to select a range, or type ranges such as "1-10, 25, 30-" under **Range…**. Private, deleted and already-queued videos are marked, and the footer shows how many videos are selected and their total length before you queue them. **Only this video** queues just the linked video.
+- **Compatible MP4:** MP4 downloads that only come as AV1 or VP9 (most videos above 1080p) are converted to H.264 with AAC audio, so they open in any editor or player. Stash uses your NVIDIA, Intel or AMD GPU when it can and falls back to the CPU, at a visually lossless quality. The card shows conversion progress and time left. Turn it off under ⚙ → **MP4 video** to keep the original files.
+- **Rename While Downloading:** F2 and **Rename file** also work on queued, paused and active downloads. The new name is applied when the download finishes, without interrupting it.
+- **Drag Files Out:** Drag a finished download from the queue into Explorer, an editor, a chat app or any other program that accepts files.
+
+### Redesign
+- **Simpler Header:** One link field with the **Download** button inside it. Below it, a single summary chip (for example "Video · MP4 · Best quality") opens one panel for type, format and quality, or caption language and format for transcripts. Options that convert the file are labeled.
+- **Folder Dropdown:** Recent folders show how much free space each drive has, and a new row opens the current folder in Explorer.
+- **No Footer:** The footer is gone. The queue summary and engine status sit under the link field, and messages appear as a short toast near the bottom of the window. **About and updates** moved into the ⚙ menu, and browser cookies are only under ⚙.
+- **Empty Queue:** A clearer empty state explains that you can paste a link, press Ctrl+V anywhere, or drop a link on the window.
+
+### Improvements & Fixes
+- **Disk Space Check:** Stash checks for enough free space before converting a video and keeps the original file if there isn't room.
+- **HDR Videos:** HDR-only videos are kept in their original codec instead of being converted with washed-out colours. When conversion is on, SDR versions are preferred.
+- **Saved Media Details:** A finished download's resolution, frame rate, codecs and HDR state are saved with the queue and still show after restarting Stash.
+- **Cut-off Menus:** Settings submenus such as **MP4 video** are no longer cut off.
+- **MP3 Label:** The MP3 format now reads "Best VBR" instead of "320K", which matches what is downloaded.
+
+
 ## v0.2.9
 
 ### New Features

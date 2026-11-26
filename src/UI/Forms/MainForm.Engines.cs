@@ -21,20 +21,19 @@ namespace Stash
             bool hasYtDlp = File.Exists(ytDlpPath);
             bool hasFfmpeg = File.Exists(ffmpegPath);
 
-            // The footer stays quiet while engines are fine; it only speaks up when action is needed.
+            // The header stays quiet while engines are fine; it only speaks up when action is needed.
             if (hasYtDlp && hasFfmpeg)
             {
-                lblToolsStatus.Visible = false;
+                linkBar.ShowToolsStatus(null, Theme.TextSecondary, false);
+                appToolTip.SetToolTip(linkBar.ToolsAnchor, null);
             }
             else
             {
                 List<string> missing = new List<string>();
                 if (!hasYtDlp) missing.Add("yt-dlp");
                 if (!hasFfmpeg) missing.Add("FFmpeg");
-                lblToolsStatus.Text = "Install " + string.Join(" and ", missing) + " to start downloading";
-                lblToolsStatus.ForeColor = Theme.AccentWarning;
-                lblToolsStatus.Visible = true;
-                appToolTip.SetToolTip(lblToolsStatus, "Click to install the download engines.");
+                linkBar.ShowToolsStatus("Install " + string.Join(" and ", missing) + " to start downloading", Theme.AccentWarning, true);
+                appToolTip.SetToolTip(linkBar.ToolsAnchor, "Click to install the download engines.");
             }
         }
 
@@ -64,16 +63,13 @@ namespace Stash
             }
             engineOperationRunning = true;
             RefreshCaptionPreview();
-            lblToolsStatus.ForeColor = Theme.TextSecondary;
-            lblToolsStatus.Text = "Preparing download engines…";
-            lblToolsStatus.Visible = true;
-            lblToolsStatus.Cursor = Cursors.WaitCursor;
-            appToolTip.SetToolTip(lblToolsStatus, "Preparing download engines...");
+            linkBar.ShowToolsStatus("Preparing download engines…", Theme.TextSecondary, false);
+            appToolTip.SetToolTip(linkBar.ToolsAnchor, "Preparing download engines...");
             EngineInstaller installer = new EngineInstaller(binFolder);
             EngineInstaller.ProgressReporter progress = (status, percent) =>
             {
                 if (IsDisposed || !IsHandleCreated) return;
-                BeginInvoke((Action)(() => { if (!IsDisposed) lblToolsStatus.Text = status; }));
+                BeginInvoke((Action)(() => { if (!IsDisposed && engineOperationRunning) linkBar.ShowToolsStatus(status, Theme.TextSecondary, false); }));
             };
             bool installedSomething = false;
             try
@@ -87,7 +83,7 @@ namespace Stash
                 }
                 else
                 {
-                    lblToolsStatus.Text = "Updating yt-dlp…";
+                    linkBar.ShowToolsStatus("Updating yt-dlp…", Theme.TextSecondary, false);
                     Tuple<int, string> result = await EngineInstaller.SelfUpdateYtDlpAsync(installer.YtDlpPath);
                     if (result.Item1 != 0) logWriter.WriteError("yt-dlp update failed with exit code " + result.Item1 + ": " + result.Item2);
                     else if (!string.IsNullOrWhiteSpace(result.Item2)) AppendLog(result.Item2);
@@ -121,7 +117,6 @@ namespace Stash
                 engineOperationRunning = false;
                 if (!IsDisposed)
                 {
-                    lblToolsStatus.Cursor = Cursors.Hand;
                     CheckToolsStatus();
                     RefreshCaptionPreview();
                     // Links queued while engines were being replaced start now.

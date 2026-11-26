@@ -1,6 +1,7 @@
 ﻿using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
@@ -11,6 +12,24 @@ namespace Stash
     {
         internal const int MaxSafeBaseFileNameLength = 100;
         internal const string TemporaryFolderPrefix = ".stash-temp-";
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool GetDiskFreeSpaceEx(string directory, out ulong freeBytesForUser, out ulong totalBytes, out ulong totalFreeBytes);
+
+        // Free space available to this user on the volume holding the folder (local drives and network shares), or -1 when unknown.
+        internal static long GetAvailableFreeSpace(string folder)
+        {
+            try
+            {
+                ulong available, total, free;
+                if (string.IsNullOrEmpty(folder) || !GetDiskFreeSpaceEx(Path.GetFullPath(folder), out available, out total, out free)) return -1;
+                return available > long.MaxValue ? long.MaxValue : (long)available;
+            }
+            catch (ArgumentException) { return -1; }
+            catch (NotSupportedException) { return -1; }
+            catch (PathTooLongException) { return -1; }
+        }
 
         public static string SanitizeFileName(string name)
         {

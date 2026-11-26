@@ -174,6 +174,135 @@ internal static class DownloadManagerTests
             "Pending renames must survive a restart and invalid names must be dropped");
     }
 
+    private static string FinishWithMedia(FakeRunner runner, int call, string name, string media)
+    {
+        string file = Path.Combine(testFolder, name);
+        File.WriteAllBytes(file, new byte[10]);
+        runner.Calls[call].Output("STASH_FINAL:" + file);
+        runner.Calls[call].Output("STASH_MEDIA:" + media);
+        runner.Calls[call].Result.SetResult(0);
+        return file;
+    }
+
+    private static async Task CompatibleMp4()
+    {
+        FakeRunner runner = new FakeRunner();
+        DownloadManager manager = Manager(runner);
+        List<string> warnings = new List<string>();
+        manager.Warning += (item, message) => warnings.Add(message);
+
+        // AV1 + Opus: the first working GPU encoder is chosen, video and audio convert in one pass with progress.
+        DownloadQueueItem av1 = Item();
+        manager.AddItems(new[] { av1 });
+        manager.ProcessQueue("fake", "ffmpeg.exe", 1);
+        string av1File = FinishWithMedia(runner, 0, "compat-av1.mp4", "60|3840|2160|30|mp4|av01.0.12M.08|opus|SDR");
+        await Until(() => runner.Calls.Count == 2);
+        Assert(runner.Calls[1].Arguments.Contains("h264_nvenc") && runner.Calls[1].Arguments.Contains("-f null"), "NVIDIA is checked first");
+        runner.Calls[1].Result.SetResult(1);
+        await Until(() => runner.Calls.Count == 3);
+        Assert(runner.Calls[2].Arguments.Contains("h264_qsv"), "Intel is checked when NVIDIA is unavailable");
+        runner.Calls[2].Result.SetResult(0);
+        await Until(() => runner.Calls.Count == 4);
+        string convert = runner.Calls[3].Arguments;
+        Assert(convert.Contains("-c copy -c:V h264_qsv") && convert.Contains("-global_quality 17") && convert.Contains("-c:a aac") &&
+            convert.Contains("-progress pipe:1") && convert.Contains(av1File), "AV1 converts on the chosen GPU at high quality, audio to AAC");
+        runner.Calls[3].Output("out_time_us=30000000");
+        runner.Calls[3].Output("speed=2.0x");
+        await Until(() => av1.Speed == "2.0× speed");
+        Assert(Math.Abs(av1.ProgressPercent - 50) < 0.01 && av1.Eta == "00:15" && av1.StatusText == "Converting to H.264",
+            "Conversion progress, speed and time left must be shown");
+        File.WriteAllBytes(Path.Combine(av1.TemporaryFolder, CompatibleVideo.TemporaryFileName), new byte[30]);
+        runner.Calls[3].Result.SetResult(0);
+        await Until(() => av1.Status == QueueItemStatus.Completed);
+        Assert(new FileInfo(av1File).Length == 30 && !Directory.Exists(av1.TemporaryFolder), "The converted file replaces the original");
+        Assert(av1.CompletedDetails.GetSummary(av1.Mode).Contains("H.264") && !av1.CompletedDetails.HasNonAacAudio,
+            "The card must show the converted codec");
+
+        // VP9: the encoder choice is remembered; a failing GPU retries on the CPU; if that fails too the original is kept.
+        DownloadQueueItem vp9 = Item();
+        manager.AddItems(new[] { vp9 });
+        manager.ProcessQueue("fake", "ffmpeg.exe", 1);
+        string vp9File = FinishWithMedia(runner, 4, "compat-vp9.mp4", "60|2560|1440|30|mp4|vp09.00.50.08|mp4a.40.2|SDR");
+        await Until(() => runner.Calls.Count == 6);
+        Assert(runner.Calls[5].Arguments.Contains("h264_qsv") && !runner.Calls[5].Arguments.Contains("-c:a aac"),
+            "The encoder is checked once per session and AAC audio is copied");
+        runner.Calls[5].Result.SetResult(1);
+        await Until(() => runner.Calls.Count == 7);
+        Assert(runner.Calls[6].Arguments.Contains("-c:V libx264 -preset medium -crf 17"), "A failed GPU conversion retries on the CPU");
+        runner.Calls[6].Result.SetResult(1);
+        await Until(() => vp9.Status == QueueItemStatus.Completed);
+        Assert(new FileInfo(vp9File).Length == 10 && warnings.Count == 1 && warnings[0].Contains("VP9"),
+            "A failed conversion keeps the original, completes, and tells the user");
+
+        // H.264 + Opus: audio only.
+        DownloadQueueItem opus = Item();
+        manager.AddItems(new[] { opus });
+        manager.ProcessQueue("fake", "ffmpeg.exe", 1);
+        FinishWithMedia(runner, 7, "compat-opus.mp4", "60|1920|1080|30|mp4|avc1.640028|opus|SDR");
+        await Until(() => runner.Calls.Count == 9);
+        Assert(runner.Calls[8].Arguments.Contains("-c:a aac") && !runner.Calls[8].Arguments.Contains("-c:V"), "H.264 video is never re-encoded");
+        runner.Calls[8].Result.SetResult(1);
+        await Until(() => opus.Status == QueueItemStatus.Completed);
+
+        // HDR-only AV1 is kept (no tone mapping); compatible video off and H.264 + AAC never start FFmpeg.
+        DownloadQueueItem hdr = Item(), original = Item(), ready = Item();
+        original.CompatibleVideo = false;
+        manager.AddItems(new[] { hdr });
+        manager.ProcessQueue("fake", "ffmpeg.exe", 1);
+        FinishWithMedia(runner, 9, "compat-hdr.mp4", "60|3840|2160|30|mp4|av01.0.12M.10|mp4a.40.2|HDR10");
+        await Until(() => hdr.Status == QueueItemStatus.Completed);
+        Assert(warnings.Count == 3 && warnings[2].Contains("HDR"), "HDR video is kept and the user is told why");
+        manager.AddItems(new[] { original });
+        manager.ProcessQueue("fake", "ffmpeg.exe", 1);
+        FinishWithMedia(runner, 10, "compat-off.mp4", "60|3840|2160|30|mp4|av01.0.12M.08|opus|SDR");
+        await Until(() => original.Status == QueueItemStatus.Completed);
+        manager.AddItems(new[] { ready });
+        manager.ProcessQueue("fake", "ffmpeg.exe", 1);
+        FinishWithMedia(runner, 11, "compat-ready.mp4", "60|1920|1080|30|mp4|avc1.640028|mp4a.40.2|SDR");
+        await Until(() => ready.Status == QueueItemStatus.Completed);
+        Assert(runner.Calls.Count == 12, "Nothing is converted when the option is off or the file is already compatible");
+        await manager.ShutdownAsync();
+
+        // Not enough disk space: no conversion starts, the user is told, the download completes.
+        FakeRunner fullRunner = new FakeRunner();
+        DownloadManager full = Manager(fullRunner);
+        full.FreeSpace = folder => 100L * 1024 * 1024;
+        List<string> fullWarnings = new List<string>();
+        full.Warning += (item, message) => fullWarnings.Add(message);
+        DownloadQueueItem noSpace = Item();
+        full.AddItems(new[] { noSpace });
+        full.ProcessQueue("fake", "ffmpeg.exe", 1);
+        FinishWithMedia(fullRunner, 0, "compat-full.mp4", "60|3840|2160|30|mp4|av01.0.12M.08|opus|SDR");
+        await Until(() => noSpace.Status == QueueItemStatus.Completed);
+        Assert(fullRunner.Calls.Count == 1 && fullWarnings.Count == 1 && fullWarnings[0].Contains("Not enough free space"),
+            "A conversion that cannot fit on the disk must be skipped with a message");
+        await full.ShutdownAsync();
+        Assert(StorageFileService.GetAvailableFreeSpace(testFolder) > 0, "Free space must be readable for a local folder");
+
+        // Codecs, resolution and duration of finished downloads survive a restart.
+        QueueStore mediaStore = new QueueStore(Path.Combine(testFolder, "media-queue.json"));
+        mediaStore.Save(new[] { av1 });
+        CompletedDownloadDetails restoredMedia = mediaStore.Load()[0].CompletedDetails;
+        Assert(restoredMedia != null && restoredMedia.VideoCodec == "avc1" && restoredMedia.Height == 2160 &&
+            restoredMedia.DurationSeconds == 60 && restoredMedia.GetSummary(DownloadMode.BestVideoAndAudioMp4).Contains("H.264"),
+            "Finished media details must be saved with the queue");
+
+        string compatible = YtDlpCommandBuilder.BuildArguments(Item(), null);
+        Assert(compatible.Contains("-S \"res,vcodec:h264,") && compatible.Contains("bv*[dynamic_range=SDR]+ba[acodec^=mp4a]/") &&
+            compatible.Contains("|%(vcodec)s|%(acodec)s|%(dynamic_range)s"), "Compatible MP4 prefers H.264 and SDR and reports codecs");
+        DownloadQueueItem keep = Item();
+        keep.CompatibleVideo = false;
+        string kept = YtDlpCommandBuilder.BuildArguments(keep, null);
+        Assert(kept.Contains("-S \"res,vcodec,acodec") && !kept.Contains("dynamic_range=SDR"), "Original codecs keep yt-dlp's order");
+        double position = 0, rate = 0;
+        Assert(CompatibleVideo.ParseProgressLine("out_time_ms=1500000", ref position, ref rate) && position == 1.5 &&
+            CompatibleVideo.ParseProgressLine("speed=0.75x", ref position, ref rate) && rate == 0.75 &&
+            !CompatibleVideo.ParseProgressLine("speed=N/A", ref position, ref rate) && CompatibleVideo.FormatRemaining(3725) == "1:02:05",
+            "FFmpeg progress must be parsed");
+        Assert(CompletedDownloadDetails.GetVideoCodecName("vp09.00.40.08") == "VP9" &&
+            CompletedDownloadDetails.GetVideoCodecName("avc1.4d401f") == "H.264", "Codec ids must map to familiar names");
+    }
+
     private static async Task PauseResumeAndStaleOutput()
     {
         FakeRunner runner = new FakeRunner();
@@ -399,6 +528,8 @@ internal static class DownloadManagerTests
         await QueueAndParallelism();
         Console.WriteLine("Rename while downloading");
         await PendingRenameOnCompletion();
+        Console.WriteLine("Compatible MP4 conversion");
+        await CompatibleMp4();
         Console.WriteLine("File drag data");
         string dragged = Path.Combine(testFolder, "dragged file.mp4");
         System.Windows.Forms.DataObject dragData = QueueListControl.CreateFileDragData(dragged);

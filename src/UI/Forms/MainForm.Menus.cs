@@ -13,11 +13,8 @@ namespace Stash
         {
             public PopupMenuRow Row;
             public Func<PopupMenuRow, Panel> BuildSubmenu;
-        }
-
-        private void UpdateBrowserCookiesTooltip()
-        {
-            appToolTip.SetToolTip(btnCookies, "Browser cookies: " + GetCookieShortName(settings.BrowserCookies));
+            // Rows without a submenu run this when clicked.
+            public Action Run;
         }
 
         private static string GetCookieShortName(CookieBrowser browser)
@@ -65,15 +62,6 @@ namespace Stash
         {
             if (row == null) return;
             SetBadgeCore(row, badge);
-        }
-
-        // The footer cookie button: only the browser choices, opened above the button.
-        private void ShowCookiesPopup()
-        {
-            Panel content = BuildCookiesSubmenuPanel(null);
-            ToolStripDropDown popup = BufferedDropDown.Create(content, true);
-            popup.Closed += (s, e) => BeginInvoke((Action)popup.Dispose);
-            popup.Show(btnCookies, new Point(btnCookies.Width - popup.Width, -popup.Height - Dpi.Px(6)));
         }
 
         private static void SetBadgeCore(PopupMenuRow row, string badge)
@@ -129,6 +117,8 @@ namespace Stash
             {
                 addRow("Subtitles", GetSubtitlesShortDisplayName(), BuildSubtitlesSubmenuPanel);
                 addRow("Embed", GetEmbedShortDisplayName(), BuildEmbedSubmenuPanel);
+                if (settings.SelectedKind == DownloadKind.Video)
+                    addRow("MP4 video", settings.CompatibleVideo ? "H.264" : "Original", BuildMp4VideoSubmenuPanel);
             }
             addRow("File name", GetFileNameStyleShortName(settings.FileNameStyle), BuildFileNameSubmenuPanel);
             addSeparator();
@@ -137,6 +127,14 @@ namespace Stash
             addSeparator();
             addRow("Cookies", GetCookieShortName(settings.BrowserCookies), BuildCookiesSubmenuPanel);
             addRow("Clipboard", settings.WatchClipboard ? "Watching" : "Off", BuildClipboardSubmenuPanel);
+            addSeparator();
+            PopupMenuRow about = new PopupMenuRow("About and updates", null, null, false, "")
+            {
+                Location = new Point(Dpi.Px(4), nextRowTop),
+                Width = leftWidth - Dpi.Px(8)
+            };
+            rows.Add(new SettingsRow { Row = about, Run = async () => await ShowInformationAsync() });
+            nextRowTop += rowStep;
 
             int leftHeight = nextRowTop + Dpi.Px(4);
             // Build every submenu once per opening and reuse it; rebuilding on each hover caused
@@ -145,8 +143,11 @@ namespace Stash
             int totalHeight = leftHeight;
             for (int i = 0; i < rows.Count; i++)
             {
+                if (rows[i].BuildSubmenu == null) continue;
                 submenus[i] = rows[i].BuildSubmenu(rows[i].Row);
                 totalHeight = Math.Max(totalHeight, submenus[i].Height);
+                // Room for the widest submenu, so none is cut off on the left.
+                rightMaxWidth = Math.Max(rightMaxWidth, submenus[i].Width);
             }
             // The category list sits at the top; taller submenus extend below it.
             const int leftTop = 0;
@@ -163,6 +164,7 @@ namespace Stash
             for (int i = 0; i < rows.Count; i++)
             {
                 Panel submenu = submenus[i];
+                if (submenu == null) continue;
                 int preferredTop = leftTop + rows[i].Row.Top - Dpi.Px(4);
                 submenu.Location = new Point(pnlLeft.Left - gap - submenu.Width, Math.Max(0, Math.Min(preferredTop, totalHeight - submenu.Height)));
                 submenu.Visible = false;
@@ -197,6 +199,16 @@ namespace Stash
                 Action open = () =>
                 {
                     if (currentSubmenuIndex == index) return;
+                    if (submenus[index] == null)
+                    {
+                        // An action row: highlight nothing and close any open submenu.
+                        foreach (SettingsRow other in rows)
+                            if (other.Row.IsSelected) { other.Row.IsSelected = false; other.Row.Invalidate(); }
+                        if (currentSubmenuIndex >= 0) submenus[currentSubmenuIndex].Visible = false;
+                        currentSubmenuIndex = -1;
+                        updatePopupRegion();
+                        return;
+                    }
                     rootContainer.SuspendLayout();
                     foreach (SettingsRow other in rows)
                     {
@@ -213,7 +225,13 @@ namespace Stash
                     updatePopupRegion();
                 };
                 option.Row.MouseEnter += (s, e) => open();
-                option.Row.MouseDown += (s, e) => open();
+                option.Row.MouseDown += (s, e) =>
+                {
+                    open();
+                    if (option.Run == null || e.Button != MouseButtons.Left) return;
+                    popup.Close();
+                    BeginInvoke(option.Run);
+                };
                 pnlLeft.Controls.Add(option.Row);
             }
 
@@ -255,10 +273,10 @@ namespace Stash
 
         private Panel BuildSaveToSubmenuPanel(Func<ToolStripDropDown> popup, Control anchor)
         {
-            int width = Dpi.Px(270);
+            int width = Dpi.Px(340);
             int rowH = Dpi.Px(46);
             List<string> folders = new List<string>(settings.RecentFolders);
-            Panel container = Theme.CreatePopupPanel(width, folders.Count * rowH + Dpi.Px(34) + Dpi.Px(14));
+            Panel container = Theme.CreatePopupPanel(width, folders.Count * rowH + Dpi.Px(68) + Dpi.Px(14));
             container.Paint += (s, e) =>
             {
                 using (Pen p = new Pen(Theme.BorderSubtle))
@@ -300,6 +318,7 @@ namespace Stash
                     BeginInvoke((Action)(() => ShowFolderPopup(anchor)));
                 };
                 container.Controls.Add(row);
+                ShowFreeSpaceAsync(row, folderPath);
             }
 
             PopupMenuRow browse = new PopupMenuRow("Choose another folder…", null, null, false, "")
@@ -316,7 +335,57 @@ namespace Stash
                 BeginInvoke((Action)PromptBrowseForFolder);
             };
             container.Controls.Add(browse);
+
+            PopupMenuRow open = new PopupMenuRow("Open " + GetFolderShortDisplayName(settings.CurrentOutputFolder) + " in Explorer", null, null, false, "")
+            {
+                Location = new Point(Dpi.Px(4), browse.Bottom),
+                Width = width - Dpi.Px(8),
+                TitleOverrideColor = Theme.TextSecondary
+            };
+            open.MouseDown += (s, e) =>
+            {
+                if (e.Button != MouseButtons.Left) return;
+                ToolStripDropDown current = popup();
+                if (current != null) current.Close();
+                BeginInvoke((Action)OpenOutputFolder);
+            };
+            container.Controls.Add(open);
             return container;
+        }
+
+        // Free space is read off the UI thread: a sleeping network drive can take seconds to answer.
+        private void ShowFreeSpaceAsync(PopupMenuRow row, string folderPath)
+        {
+            System.Threading.Tasks.Task.Run(() => StorageFileService.GetAvailableFreeSpace(folderPath)).ContinueWith(task =>
+            {
+                if (task.Status != System.Threading.Tasks.TaskStatus.RanToCompletion || task.Result < 0 || row.IsDisposed) return;
+                row.SubText = folderPath + "  ·  " + FormatFreeSpace(task.Result) + " free";
+                row.Invalidate();
+            }, System.Threading.Tasks.TaskScheduler.FromCurrentSynchronizationContext());
+        }
+
+        private static string FormatFreeSpace(long bytes)
+        {
+            double size = bytes;
+            string[] units = { "B", "KB", "MB", "GB", "TB" };
+            int unit = 0;
+            while (size >= 1000 && unit < units.Length - 1) { size /= 1000; unit++; }
+            return size.ToString(size >= 100 || unit == 0 ? "0" : "0.#", System.Globalization.CultureInfo.InvariantCulture) + " " + units[unit];
+        }
+
+        private void OpenOutputFolder()
+        {
+            string folder = settings.CurrentOutputFolder;
+            try
+            {
+                Directory.CreateDirectory(folder);
+                System.Diagnostics.Process.Start("explorer.exe", CommandLine.Quote(folder));
+            }
+            catch (Exception ex)
+            {
+                AppLog.Error("Could not open the download folder", ex);
+                ShowNotice("Couldn't open " + folder + ".");
+            }
         }
 
         private void SelectOutputFolder(string folderPath)
@@ -376,6 +445,16 @@ namespace Stash
             return container;
         }
 
+        private Panel BuildMp4VideoSubmenuPanel(PopupMenuRow parentRow)
+        {
+            int rowH = Dpi.Px(46);
+            Panel container = Theme.CreatePopupPanel(Dpi.Px(290), rowH + Dpi.Px(8));
+            BuildToggleRow(container, Dpi.Px(4), "Convert to H.264", "Opens in every editor. Slower above 1080p",
+                () => settings.CompatibleVideo, value => settings.CompatibleVideo = value,
+                () => SetBadge(parentRow, settings.CompatibleVideo ? "H.264" : "Original"));
+            return container;
+        }
+
         private Panel BuildParallelSubmenuPanel(PopupMenuRow parentRow)
         {
             string[] titles = new string[6];
@@ -430,7 +509,6 @@ namespace Stash
                 settings.BrowserCookies = CookieBrowsers[index];
                 settings.Save();
                 SetBadge(parentRow, GetCookieShortName(settings.BrowserCookies));
-                UpdateBrowserCookiesTooltip();
                 RefreshCaptionPreview();
             });
             // Explain when cookies help, below the choices.

@@ -689,17 +689,21 @@ namespace Stash
             int height = Math.Min(ClientSize.Height - Dpi.Px(48), Dpi.Px(190));
             if (width <= 0 || height <= 0) return;
             Rectangle zone = new Rectangle((ClientSize.Width - width) / 2, (ClientSize.Height - height) / 2 - Dpi.Px(14), width, height);
-            DrawDropOutline(g, zone);
-            Icons.Draw(g, IconKind.Download, new Rectangle(zone.X, zone.Y + zone.Height / 2 - Dpi.Px(56), zone.Width, Dpi.Px(32)),
-                dropHighlight ? Theme.AccentText : Theme.TextMuted, 24f);
-            TextRenderer.DrawText(g, "Paste or drop a link to start", Theme.GetFont("Segoe UI Semibold", 11.5F),
-                new Rectangle(zone.X, zone.Y + zone.Height / 2 - Dpi.Px(14), zone.Width, Dpi.Px(26)), Theme.TextPrimary,
+            // The whole window accepts dropped links; the outline only appears while one is dragged over it.
+            if (dropHighlight) DrawDropOutline(g, new Rectangle(Dpi.Px(1), Dpi.Px(1), ClientSize.Width - Dpi.Px(3), ClientSize.Height - Dpi.Px(3)));
+            int tileSize = Dpi.Px(48);
+            Rectangle tile = new Rectangle(zone.X + (zone.Width - tileSize) / 2, zone.Y + zone.Height / 2 - Dpi.Px(72), tileSize, tileSize);
+            using (GraphicsPath path = Theme.CreateRoundedRectangle(tile, Dpi.Px(12)))
+            using (SolidBrush fill = new SolidBrush(Color.FromArgb(dropHighlight ? 70 : 40, Theme.BrandPurple))) g.FillPath(fill, path);
+            Icons.Draw(g, IconKind.Download, tile, Theme.AccentText, 22f);
+            TextRenderer.DrawText(g, dropHighlight ? "Drop to add the link" : "Nothing here yet", Theme.GetFont("Segoe UI Semibold", 11.5F),
+                new Rectangle(zone.X, zone.Y + zone.Height / 2 - Dpi.Px(12), zone.Width, Dpi.Px(26)), Theme.TextPrimary,
                 TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
-            TextRenderer.DrawText(g, "Ctrl+V works anywhere in this window.", Theme.GetFont("Segoe UI", 9.5F),
-                new Rectangle(zone.X, zone.Y + zone.Height / 2 + Dpi.Px(12), zone.Width, Dpi.Px(22)), Theme.TextMuted,
-                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+            TextRenderer.DrawText(g, "Paste a link above, press Ctrl+V anywhere, or drop a link on the window.", Theme.GetFont("Segoe UI", 9.25F),
+                new Rectangle(zone.X, zone.Y + zone.Height / 2 + Dpi.Px(14), zone.Width, Dpi.Px(22)), Theme.TextMuted,
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
             TextRenderer.DrawText(g, "Developed by Vee Jay", Theme.GetFont("Segoe UI", 8.5F),
-                new Rectangle(0, zone.Bottom + Dpi.Px(12), ClientSize.Width, Dpi.Px(20)), Theme.BorderHover,
+                new Rectangle(0, ClientSize.Height - Dpi.Px(28), ClientSize.Width, Dpi.Px(20)), Theme.BorderHover,
                 TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
         }
 

@@ -262,6 +262,29 @@ internal static class RegressionTests
             "Playlists with hidden entries remain usable and report what was skipped");
         Assert(info.Entries[1].Url == "https://www.youtube.com/watch?v=id2" && info.Entries[2].Url == "https://www.youtube.com/watch?v=id3",
             "Missing or non-web entry links fall back to the video id");
+
+        PlaylistInfo detailed = new PlaylistInfo();
+        ExternalToolService.ParsePlaylistOutput(
+            "List\t3\tdQw4w9WgXcQ\tSong\thttps://www.youtube.com/watch?v=dQw4w9WgXcQ\t212.0\tNA\n" +
+            "List\t3\tabcdefghijk\t[Private video]\thttps://www.youtube.com/watch?v=abcdefghijk\tNA\tNA\n" +
+            "List\t3\tclip1\tClip\thttps://vimeo.com/1\t65\thttps://i.vimeocdn.com/1.jpg\n" +
+            "List\t3\tclip2\tBad thumb\thttps://vimeo.com/2\t-4\tfile:///C:/x.jpg\n", detailed);
+        Assert(detailed.Entries[0].DurationSeconds == 212 && detailed.Entries[0].ThumbnailUrl == "https://i.ytimg.com/vi/dQw4w9WgXcQ/mqdefault.jpg" &&
+            !detailed.Entries[0].Unavailable, "YouTube entries get their length and standard thumbnail");
+        Assert(detailed.Entries[1].Unavailable && !detailed.Entries[1].DurationSeconds.HasValue, "Private placeholders are marked unavailable");
+        Assert(detailed.Entries[2].ThumbnailUrl == "https://i.vimeocdn.com/1.jpg" && detailed.Entries[2].DurationSeconds == 65,
+            "Listed web thumbnails are used");
+        Assert(detailed.Entries[3].ThumbnailUrl == null && !detailed.Entries[3].DurationSeconds.HasValue,
+            "Non-web thumbnails and invalid lengths are ignored");
+
+        List<int> range = PlaylistRange.Parse("5-7, 2; 6 , 9 – 10", 10);
+        Assert(range != null && string.Join(",", range) == "4,5,6,1,8,9", "Ranges read like a print dialog, without duplicates");
+        Assert(string.Join(",", PlaylistRange.Parse("8-", 9)) == "7,8", "An open range runs to the last video");
+        Assert(PlaylistRange.Parse("0-3", 10) == null && PlaylistRange.Parse("4-2", 10) == null && PlaylistRange.Parse("11", 10) == null &&
+            PlaylistRange.Parse("a-b", 10) == null && PlaylistRange.Parse(" ", 10) == null, "Invalid ranges are rejected");
+        Assert(PlaylistRange.FormatLength(65) == "1:05" && PlaylistRange.FormatLength(3725) == "1:02:05" && PlaylistRange.FormatLength(null) == "" &&
+            PlaylistRange.FormatTotal(18720) == "5 h 12 min" && PlaylistRange.FormatTotal(1500) == "25 min" && PlaylistRange.FormatTotal(7200) == "2 h" &&
+            PlaylistRange.FormatTotal(48) == "48 s", "Lengths are formatted for rows and totals");
     }
 
     private static void Checksums()
