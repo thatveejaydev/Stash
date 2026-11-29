@@ -133,19 +133,15 @@ internal static class RegressionTests
 
     private static void FileNames()
     {
-        Assert(YtDlpCommandBuilder.BuildBaseFileName(FileNameStyle.Title, "My: Video", "id1", "Chan") == "My_ Video", "Title style sanitizes");
-        Assert(YtDlpCommandBuilder.BuildBaseFileName(FileNameStyle.TitleWithId, "My Video", "dQw4w9WgXcQ", null) == "My Video [dQw4w9WgXcQ]", "Id style");
-        Assert(YtDlpCommandBuilder.BuildBaseFileName(FileNameStyle.UploaderAndTitle, "My Video", "id", "Channel") == "Channel - My Video", "Uploader style");
-        Assert(YtDlpCommandBuilder.BuildBaseFileName(FileNameStyle.UploaderAndTitle, "My Video", "id", "NA") == "My Video", "Missing uploader falls back");
-        string longName = YtDlpCommandBuilder.BuildBaseFileName(FileNameStyle.TitleWithId, new string('x', 300), "abcdefghijk", null);
-        Assert(longName.Length <= 100 && longName.EndsWith(" [abcdefghijk]"), "Long titles keep their id suffix");
+        Assert(YtDlpCommandBuilder.BuildBaseFileName("My: Video") == "My_ Video", "File names are the sanitized title");
+        Assert(YtDlpCommandBuilder.BuildBaseFileName(new string('x', 300)).Length <= 100, "Long titles are shortened");
     }
 
     private static void SettingsPersistence(string folder)
     {
         string path = Path.Combine(folder, "settings.cfg");
         AppSettings settings = AppSettings.Load(path);
-        settings.FileNameStyle = FileNameStyle.UploaderAndTitle;
+        settings.AutoNumberDuplicates = false;
         settings.WatchClipboard = true;
         settings.FormatIndex = (int)DownloadMode.BestVideoAndAudioMkv;
         settings.QualityIndex = (int)VideoResolution.Fhd1080p;
@@ -153,7 +149,6 @@ internal static class RegressionTests
         Assert(settings.FormatIndex == (int)DownloadMode.BestAudioOnlyMp3, "Audio starts with the default MP3 format");
         settings.FormatIndex = (int)DownloadMode.BestAudioOnlyFlac;
         settings.FormatIndex = (int)DownloadMode.TranscriptOnly;
-        settings.TranscriptLanguage = "es";
         settings.TranscriptFormat = TranscriptFormat.TxtPlain;
         settings.LastEngineCheckUtc = new DateTime(2026, 1, 2, 3, 4, 5, DateTimeKind.Utc);
         settings.Save();
@@ -161,9 +156,9 @@ internal static class RegressionTests
         DateTime written = File.GetLastWriteTimeUtc(path);
         System.Threading.Thread.Sleep(30);
         AppSettings loaded = AppSettings.Load(path);
-        Assert(loaded.FileNameStyle == FileNameStyle.UploaderAndTitle && loaded.WatchClipboard &&
+        Assert(!loaded.AutoNumberDuplicates && loaded.WatchClipboard &&
             loaded.LastEngineCheckUtc == settings.LastEngineCheckUtc, "New preferences round-trip");
-        Assert(loaded.FormatIndex == (int)DownloadMode.TranscriptOnly && loaded.TranscriptLanguage == "es" &&
+        Assert(loaded.FormatIndex == (int)DownloadMode.TranscriptOnly &&
             loaded.TranscriptFormat == TranscriptFormat.TxtPlain, "The plain TXT transcript preset round-trips");
         loaded.SelectedKind = DownloadKind.Video;
         Assert(loaded.FormatIndex == (int)DownloadMode.BestVideoAndAudioMkv && loaded.QualityIndex == (int)VideoResolution.Fhd1080p,
@@ -171,8 +166,8 @@ internal static class RegressionTests
         loaded.SelectedKind = DownloadKind.Audio;
         Assert(loaded.FormatIndex == (int)DownloadMode.BestAudioOnlyFlac, "Returning to Audio restores its own format");
         loaded.SelectedKind = DownloadKind.Transcript;
-        Assert(loaded.TranscriptFormat == TranscriptFormat.TxtPlain && loaded.TranscriptLanguage == "es",
-            "Switching modes preserves the last transcript format and language");
+        Assert(loaded.TranscriptFormat == TranscriptFormat.TxtPlain,
+            "Switching modes preserves the last transcript format");
         Assert(File.GetLastWriteTimeUtc(path) == written, "Loading settings must not rewrite the file");
     }
 
@@ -183,7 +178,7 @@ internal static class RegressionTests
         DownloadQueueItem paused = new DownloadQueueItem("https://example.com/p", DownloadMode.BestAudioOnlyFlac, VideoResolution.Best,
             true, false, 8, "FLAC", folder);
         paused.Title = "Paused one"; paused.Status = QueueItemStatus.Paused; paused.ProgressPercent = 42; paused.SourceId = "pid";
-        paused.CustomBaseFileName = "Paused one"; paused.MetadataResolved = true; paused.FileNameStyle = FileNameStyle.TitleWithId;
+        paused.CustomBaseFileName = "Paused one"; paused.MetadataResolved = true;
         DownloadQueueItem running = new DownloadQueueItem("https://example.com/r", DownloadMode.BestVideoAndAudioMp4, VideoResolution.Hd720p,
             false, false, 1, "MP4", folder);
         running.Status = QueueItemStatus.Downloading;
@@ -203,7 +198,7 @@ internal static class RegressionTests
         List<DownloadQueueItem> restored = store.Load();
         Assert(restored.Count == 4, "Cancelled items are not restored");
         Assert(restored[0].Status == QueueItemStatus.Paused && restored[0].TemporaryFolder == paused.TemporaryFolder &&
-            restored[0].ProgressPercent == 42 && restored[0].SourceId == "pid" && restored[0].FileNameStyle == FileNameStyle.TitleWithId &&
+            restored[0].ProgressPercent == 42 && restored[0].SourceId == "pid" &&
             restored[0].CustomBaseFileName == "Paused one" && restored[0].Mode == DownloadMode.BestAudioOnlyFlac,
             "Unfinished items return paused with their partial-file folder");
         Assert(restored[1].Status == QueueItemStatus.Paused && restored[1].Resolution == VideoResolution.Hd720p, "Running items return paused");

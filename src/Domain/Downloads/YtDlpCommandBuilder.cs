@@ -124,20 +124,9 @@ namespace Stash
                 " -o " + CommandLine.Quote("caption.%(ext)s") + " -- " + CommandLine.Quote(item.Url);
         }
 
-        internal static string BuildBaseFileName(FileNameStyle style, string title, string id, string uploader)
+        internal static string BuildBaseFileName(string title)
         {
-            string cleanTitle = StorageFileService.SanitizeFileName(title);
-            if (style == FileNameStyle.TitleWithId && !string.IsNullOrWhiteSpace(id) && !string.IsNullOrEmpty(cleanTitle))
-            {
-                // Keep the id suffix even when a long title has to be shortened.
-                string suffix = " [" + StorageFileService.SanitizeFileName(id) + "]";
-                int room = Math.Max(1, StorageFileService.MaxSafeBaseFileNameLength - suffix.Length);
-                if (cleanTitle.Length > room) cleanTitle = cleanTitle.Substring(0, room).TrimEnd(' ', '.');
-                return cleanTitle + suffix;
-            }
-            if (style == FileNameStyle.UploaderAndTitle && !string.IsNullOrWhiteSpace(uploader) && uploader.Trim() != "NA" && !string.IsNullOrEmpty(cleanTitle))
-                return StorageFileService.SanitizeFileName(uploader.Trim() + " - " + title);
-            return cleanTitle;
+            return StorageFileService.SanitizeFileName(title);
         }
 
         public static string BuildArguments(DownloadQueueItem item, string ffmpegPath)

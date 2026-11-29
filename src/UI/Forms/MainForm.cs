@@ -68,6 +68,10 @@ namespace Stash
             RestoreQueue();
             Shown += (sender, args) =>
             {
+                // The header is laid out while the window is still being built; redo it at the final
+                // size so nothing from those early passes (like the queue summary) is left out of place.
+                linkBar.PerformLayout();
+                linkBar.Invalidate(true);
                 updateService.CleanupStaleFiles();
                 SweepTemporaryFoldersAsync();
                 ScheduleAutomaticEngineCheck();

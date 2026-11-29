@@ -35,7 +35,6 @@ namespace Stash
             public string TranscriptFormat { get; set; }
             public string TranscriptLanguage { get; set; }
             public string BrowserCookies { get; set; }
-            public string FileNameStyle { get; set; }
             public int ConcurrentFragments { get; set; }
             public string BadgeLabel { get; set; }
             public string OutputFolder { get; set; }
@@ -69,7 +68,7 @@ namespace Stash
                     EmbedMetadata = item.EmbedMetadata, EmbedThumbnail = item.EmbedThumbnail,
                     EmbedSubtitles = item.EmbedSubtitles, IncludeAutoCaptions = item.IncludeAutoCaptions,
                     TranscriptFormat = item.TranscriptFormat.ToString(), TranscriptLanguage = item.TranscriptLanguage,
-                    BrowserCookies = item.BrowserCookies.ToString(), FileNameStyle = item.FileNameStyle.ToString(),
+                    BrowserCookies = item.BrowserCookies.ToString(),
                     ConcurrentFragments = item.ConcurrentFragments, BadgeLabel = item.BadgeLabel,
                     OutputFolder = item.OutputFolder, TemporaryFolder = item.TemporaryFolder,
                     CustomBaseFileName = item.CustomBaseFileName,
@@ -127,8 +126,6 @@ namespace Stash
                 if (TranscriptCaptions.IsLanguageCode(record.TranscriptLanguage)) item.TranscriptLanguage = record.TranscriptLanguage;
                 CookieBrowser browser;
                 if (Enum.TryParse(record.BrowserCookies, true, out browser) && Enum.IsDefined(typeof(CookieBrowser), browser)) item.BrowserCookies = browser;
-                FileNameStyle style;
-                if (Enum.TryParse(record.FileNameStyle, true, out style) && Enum.IsDefined(typeof(FileNameStyle), style)) item.FileNameStyle = style;
                 // Only reuse a temporary folder that belongs to this output folder.
                 if (!string.IsNullOrWhiteSpace(record.TemporaryFolder) &&
                     StorageFileService.SameDirectory(Path.GetDirectoryName(Path.GetFullPath(record.TemporaryFolder)), record.OutputFolder) &&

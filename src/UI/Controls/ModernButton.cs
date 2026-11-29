@@ -96,7 +96,7 @@ namespace Stash
 
             Color textCol = Enabled ? ForeColor : Theme.TextMuted;
             TextRenderer.DrawText(g, Text, Font, ClientRectangle, textCol,
-                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
         }
     }
 }

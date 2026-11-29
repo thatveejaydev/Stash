@@ -45,7 +45,8 @@ namespace Stash
             };
             Controls.Add(input);
 
-            download = Theme.CreateButton("Download", true, 96);
+            download = Theme.CreateButton("Paste & Download", true, 96);
+            download.Font = Theme.GetFont("Segoe UI", 9F, FontStyle.Bold);
             download.SurroundColor = Theme.BgInput;
             download.TabIndex = 1;
             download.Click += (s, e) => Submit();
@@ -139,6 +140,12 @@ namespace Stash
 
         private void Submit()
         {
+            // With nothing typed, the button pastes the clipboard's links first.
+            if (string.IsNullOrWhiteSpace(input.Text))
+            {
+                try { if (Clipboard.ContainsText()) input.Text = Clipboard.GetText().Trim(); }
+                catch (System.Runtime.InteropServices.ExternalException) { }
+            }
             if (SubmitRequested != null) SubmitRequested(input.Text);
         }
 
@@ -149,7 +156,7 @@ namespace Stash
             int gap = Dpi.Px(6);
             int inputHeight = Dpi.Px(42);
             int inset = Dpi.Px(5);
-            int actionWidth = Math.Max(Dpi.Px(96), TextRenderer.MeasureText(download.Text, download.Font).Width + Dpi.Px(36));
+            int actionWidth = Math.Max(Dpi.Px(96), TextRenderer.MeasureText(download.Text, download.Font, Size.Empty, TextFormatFlags.NoPrefix).Width + Dpi.Px(36));
             // The Download button sits inside the rounded link field.
             inputBounds = new Rectangle(0, 0, Width, inputHeight);
             download.SetBounds(Math.Max(1, Width - actionWidth - inset), inset, actionWidth, inputHeight - inset * 2);
@@ -261,7 +268,8 @@ namespace Stash
                 g.SmoothingMode = SmoothingMode.AntiAlias;
                 Rectangle bounds = new Rectangle(0, 0, Width - 1, Height - 1);
                 using (GraphicsPath path = Theme.CreateRoundedRectangle(bounds, (Height - 3) / 2))
-                using (SolidBrush fill = new SolidBrush(ClientRectangle.Contains(PointToClient(MousePosition)) ? Theme.BgSurfaceHover : Theme.BgSurface))
+                // A shade below the header, so the pills sit into it rather than on top of it.
+                using (SolidBrush fill = new SolidBrush(ClientRectangle.Contains(PointToClient(MousePosition)) ? Color.FromArgb(33, 36, 44) : Color.FromArgb(22, 24, 30)))
                 using (Pen border = new Pen(Focused || Expanded ? Theme.BorderFocus : Theme.BorderSubtle))
                 {
                     g.FillPath(fill, path);

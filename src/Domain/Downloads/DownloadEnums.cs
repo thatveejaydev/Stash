@@ -12,13 +12,6 @@ namespace Stash
         Chromium
     }
 
-    internal enum FileNameStyle
-    {
-        Title,
-        TitleWithId,
-        UploaderAndTitle
-    }
-
     public enum DownloadMode
     {
         BestVideoAndAudioMp4,

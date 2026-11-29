@@ -36,7 +36,7 @@ Stash is powered by two open-source tools:
 - Choose the best available quality or limit downloads to **4K, 1440p, 1080p, 720p, 480p, or 360p**.
 - Extract audio as **MP3, M4A, FLAC, or WAV**. 
 - Automatically combines separate video and audio into one finished file.
-- Export source captions as **SRT**, **VTT**, or **TXT** with timestamps or plain paragraphs. For a single video, Stash shows which caption languages are available before downloading.
+- Export source captions as **SRT**, **VTT**, or **TXT** with timestamps or plain paragraphs, in the video's original language. For a single video, Stash checks that captions are available before downloading.
 
 ### Download playlists
 
@@ -46,10 +46,8 @@ Stash is powered by two open-source tools:
 
 ### Include extra media information
 
-- Embed creator subtitles and automatic captions when available.
-- Keep subtitles as optional tracks that can be turned on or off in a compatible player.
-- Add titles, artist information, chapters, and other available details.
-- Embed the video thumbnail as cover art.
+- Embed creator subtitles and automatic captions when available, as tracks that can be turned on or off in a compatible player.
+- Add titles, channel, chapters, and other available details, with the video thumbnail as cover art.
 
 ### Manage download speed and activity
 
@@ -63,18 +61,17 @@ Stash is powered by two open-source tools:
 
 ### Organize downloaded files
 
-- Choose where files are saved, and name files by title, title with video ID, or channel and title.
-- Drag links onto the window, or let Stash pick up links you copy (optional).
+- Choose where files are saved. Files are named after the video title.
+- Drag links onto the window, or click **Paste & Download** to download the links on your clipboard.
 - Quickly reuse recently selected folders.
 - Open a completed file’s location in File Explorer. On Windows 11, it opens in a new tab of an open Explorer window with the file selected.
 - Rename a finished download from its menu or with F2.
-- Receive a warning when a similar file already exists.
-- Rename the new file instead of accidentally replacing an existing one.
+- Never replace an existing file: duplicates are saved as "Title (2)" automatically, or Stash asks for a new name if you turn **Auto-number duplicates** off.
 
 ### Simple setup and updates
 
 - Install the required download tools with one click. Downloads are checked against the publisher's SHA-256 checksums, and yt-dlp is kept up to date automatically.
-- Check for Stash updates from the **About Stash** window.
+- Check for Stash updates from **More info** in the ⚙ settings panel.
 - View release notes or install an available update and restart the application.
 - Remember your preferred format, quality, folder, subtitles, and other options.
 
@@ -82,15 +79,15 @@ Stash is powered by two open-source tools:
 
 - Runs entirely on your Windows computer.
 - Requires no Stash account.
-- For videos that require a site login, use the cookie button at the bottom right (or **Cookies** under **More options**) to select a browser where you're already signed in. Firefox is recommended on Windows.
+- For videos that require a site login, use **Browser cookies** in the ⚙ settings panel to select a browser where you're already signed in. Firefox is recommended on Windows.
 - Uses no cloud processing or tracking.
 
 ## 📥 Installation
 
 1. Download the latest `Stash.exe` from the [Releases page](https://github.com/thatveejaydev/Stash/releases/latest).
 2. Open `Stash.exe`.
-3. Click the missing-engine status in the bottom bar to install yt-dlp and FFmpeg, or accept the installation prompt when pasting a link.
-4. Copy a supported media link, paste it into the link field and click **Download**.
+3. Click the missing-engine status under the link field to install yt-dlp and FFmpeg, or accept the installation prompt when pasting a link.
+4. Copy a supported media link, and click **Paste & Download**.
 
 Stash requires 64-bit Windows and an internet connection. No traditional installation is required.
 
@@ -100,7 +97,7 @@ Stash stores your preferences and download tools in your Windows user folder. Th
 
 When upgrading from an older version, Stash automatically moves compatible settings and tools to the new location. Each Windows account and computer keeps its own copy.
 
-If the required tools are missing, click the install message at the bottom of the window to download them. To update them later, open **About** (the info button at the bottom right) and click **Update engines**.
+If the required tools are missing, click the install message under the link field to download them. To update them later, open **More info** in the ⚙ settings panel and click **Update engines**.
 
 ## 🖥️ Development
 

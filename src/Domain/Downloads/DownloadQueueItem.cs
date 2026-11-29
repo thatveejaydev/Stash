@@ -39,7 +39,6 @@ namespace Stash
         public bool MetadataResolved { get; set; }
         // Source video id when already known (for example from a playlist listing).
         public string SourceId { get; set; }
-        internal FileNameStyle FileNameStyle { get; set; }
         internal string Uploader { get; set; }
         public DownloadFailure Failure { get; internal set; }
         internal string ErrorOutput = "";

@@ -89,7 +89,6 @@ namespace Stash
         }
         public int QualityIndex { get; set; }
         internal TranscriptFormat TranscriptFormat { get; set; }
-        internal string TranscriptLanguage { get; set; }
         public bool EmbedMetadata { get; set; }
         public bool EmbedThumbnail { get; set; }
         public int ParallelCount { get; set; }
@@ -99,7 +98,8 @@ namespace Stash
         // MP4 downloads are converted to H.264 + AAC when the site only offers AV1/VP9 or other audio.
         public bool CompatibleVideo { get; set; }
         internal CookieBrowser BrowserCookies { get; set; }
-        internal FileNameStyle FileNameStyle { get; set; }
+        // Saves a duplicate as "Title (2)" instead of asking for a new name.
+        public bool AutoNumberDuplicates { get; set; }
         public bool WatchClipboard { get; set; }
         public DateTime LastEngineCheckUtc { get; set; }
 
@@ -124,6 +124,7 @@ namespace Stash
             EmbedSubtitles = true;
             IncludeAutoCaptions = true;
             CompatibleVideo = true;
+            AutoNumberDuplicates = true;
         }
 
         public void AddFolderToHistory(string folder)
@@ -217,7 +218,6 @@ namespace Stash
                     int parsedInt;
                     bool parsedBool;
                     CookieBrowser parsedBrowser;
-                    FileNameStyle parsedStyle;
                     TranscriptFormat parsedTranscriptFormat;
                     long parsedTicks;
                     if (key == "CurrentOutputFolder" && !string.IsNullOrEmpty(val))
@@ -235,8 +235,6 @@ namespace Stash
                         savedAudioFormat = (DownloadMode)parsedInt;
                     else if (key == "QualityIndex" && int.TryParse(val, out parsedInt))
                         s.QualityIndex = Math.Max(0, Math.Min(6, parsedInt));
-                    else if (key == "TranscriptLanguage" && TranscriptCaptions.IsLanguageCode(val))
-                        s.TranscriptLanguage = val;
                     else if (key == "TranscriptFormat" && Enum.TryParse(val, true, out parsedTranscriptFormat) &&
                         Enum.IsDefined(typeof(TranscriptFormat), parsedTranscriptFormat))
                         s.TranscriptFormat = parsedTranscriptFormat;
@@ -257,9 +255,8 @@ namespace Stash
                     else if (key == "BrowserCookies" && Enum.TryParse(val, true, out parsedBrowser) &&
                         Enum.IsDefined(typeof(CookieBrowser), parsedBrowser))
                         s.BrowserCookies = parsedBrowser;
-                    else if (key == "FileNameStyle" && Enum.TryParse(val, true, out parsedStyle) &&
-                        Enum.IsDefined(typeof(FileNameStyle), parsedStyle))
-                        s.FileNameStyle = parsedStyle;
+                    else if (key == "AutoNumberDuplicates" && bool.TryParse(val, out parsedBool))
+                        s.AutoNumberDuplicates = parsedBool;
                     else if (key == "WatchClipboard" && bool.TryParse(val, out parsedBool))
                         s.WatchClipboard = parsedBool;
                     else if (key == "LastEngineCheckUtc" && long.TryParse(val, NumberStyles.Integer, CultureInfo.InvariantCulture, out parsedTicks) &&
@@ -290,7 +287,6 @@ namespace Stash
                 sb.AppendLine("VideoFormat=" + (int)VideoFormat);
                 sb.AppendLine("AudioFormat=" + (int)AudioFormat);
                 sb.AppendLine("QualityIndex=" + QualityIndex);
-                sb.AppendLine("TranscriptLanguage=" + TranscriptLanguage);
                 sb.AppendLine("TranscriptFormat=" + TranscriptFormat);
                 sb.AppendLine("EmbedMetadata=" + EmbedMetadata);
                 sb.AppendLine("EmbedThumbnail=" + EmbedThumbnail);
@@ -300,7 +296,7 @@ namespace Stash
                 sb.AppendLine("IncludeAutoCaptions=" + IncludeAutoCaptions);
                 sb.AppendLine("CompatibleVideo=" + CompatibleVideo);
                 sb.AppendLine("BrowserCookies=" + BrowserCookies);
-                sb.AppendLine("FileNameStyle=" + FileNameStyle);
+                sb.AppendLine("AutoNumberDuplicates=" + AutoNumberDuplicates);
                 sb.AppendLine("WatchClipboard=" + WatchClipboard);
                 sb.AppendLine("LastEngineCheckUtc=" + LastEngineCheckUtc.Ticks.ToString(CultureInfo.InvariantCulture));
                 foreach (string dir in RecentFolders)

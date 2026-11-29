@@ -427,7 +427,7 @@ namespace Stash
                 return;
             }
 
-            string baseName = YtDlpCommandBuilder.BuildBaseFileName(item.FileNameStyle, source.Title, item.SourceId, item.Uploader);
+            string baseName = YtDlpCommandBuilder.BuildBaseFileName(source.Title);
             if (string.IsNullOrEmpty(baseName)) baseName = "Transcript";
             baseName += " [" + TranscriptCaptions.WithoutOriginalSuffix(track.Language) + "]";
             string captionPath = StorageFileService.FindTranscriptCaption(item, YtDlpCommandBuilder.GetCaptionExtension(item.TranscriptFormat));

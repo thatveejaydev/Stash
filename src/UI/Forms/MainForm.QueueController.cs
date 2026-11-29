@@ -114,7 +114,7 @@ namespace Stash
                 if (!DownloadManager.IsUnfinished(item.Status) || !string.Equals(item.Url, url, StringComparison.OrdinalIgnoreCase)) continue;
                 if (IsTranscriptMode != (item.Mode == DownloadMode.TranscriptOnly)) continue;
                 if (!IsTranscriptMode || item.TranscriptFormat == settings.TranscriptFormat &&
-                    string.Equals(item.TranscriptLanguage, settings.TranscriptLanguage, StringComparison.OrdinalIgnoreCase)) return true;
+                    item.TranscriptLanguage == null) return true;
             }
             return false;
         }
@@ -147,8 +147,7 @@ namespace Stash
             int concurrentFragments = settings.ConcurrentFragments;
             string badgeLabel = YtDlpCommandBuilder.BuildBadgeLabel(mode, res, embedMeta, embedThumb, concurrentFragments);
             if (mode == DownloadMode.TranscriptOnly)
-                badgeLabel = "TRANSCRIPT  ·  " + TranscriptFormatNames[(int)settings.TranscriptFormat] + "  ·  " +
-                    CaptionLanguageName(settings.TranscriptLanguage);
+                badgeLabel = "TRANSCRIPT  ·  " + TranscriptFormatNames[(int)settings.TranscriptFormat];
             bool isVideoMode = (mode == DownloadMode.BestVideoAndAudioMp4 || mode == DownloadMode.BestVideoAndAudioMkv);
             if (isVideoMode && (settings.EmbedSubtitles || settings.IncludeAutoCaptions))
             {
@@ -179,12 +178,10 @@ namespace Stash
                 item.CompatibleVideo = settings.CompatibleVideo;
                 if (mode == DownloadMode.TranscriptOnly)
                 {
-                    item.TranscriptLanguage = settings.TranscriptLanguage;
                     item.TranscriptFormat = settings.TranscriptFormat;
                     item.InspectedCaptions = inspected;
                 }
                 item.BrowserCookies = settings.BrowserCookies;
-                item.FileNameStyle = settings.FileNameStyle;
                 if (sourceIds != null && i < sourceIds.Count) item.SourceId = sourceIds[i];
 
                 if (preResolvedTitles != null && i < preResolvedTitles.Count && !string.IsNullOrWhiteSpace(preResolvedTitles[i]))
@@ -302,13 +299,12 @@ namespace Stash
         // including other queued items that would write the same file.
         private bool CheckAndPromptForDuplicateRename(DownloadQueueItem item, string fetchedTitle, string fetchedId)
         {
-            string baseName = YtDlpCommandBuilder.BuildBaseFileName(item.FileNameStyle, fetchedTitle, fetchedId, item.Uploader);
+            string baseName = YtDlpCommandBuilder.BuildBaseFileName(fetchedTitle);
             if (string.IsNullOrEmpty(baseName)) return true;
 
             string ext = YtDlpCommandBuilder.GetTargetExtension(item.Mode);
             Func<string, bool> reserved = candidate => IsNameReservedByQueue(item, candidate, ext);
-            string existingFile = StorageFileService.FindSimilarExistingFile(item.OutputFolder, baseName,
-                item.FileNameStyle == FileNameStyle.TitleWithId ? null : fetchedId);
+            string existingFile = StorageFileService.FindSimilarExistingFile(item.OutputFolder, baseName, fetchedId);
             if (existingFile == null && reserved(baseName)) existingFile = baseName + ext + "  (queued in Stash)";
             if (existingFile == null)
             {
@@ -317,6 +313,12 @@ namespace Stash
             }
 
             string suggested = StorageFileService.SuggestNextAvailableName(item.OutputFolder, baseName, ext, reserved);
+            if (settings.AutoNumberDuplicates)
+            {
+                item.CustomBaseFileName = suggested;
+                item.Title = suggested;
+                return true;
+            }
             using (RenamePromptDialog dlg = new RenamePromptDialog(existingFile, suggested, ext))
             {
                 if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;

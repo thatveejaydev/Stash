@@ -14,7 +14,6 @@ namespace Stash
         private static readonly string[] FormatShortNames = { "MP4", "MKV", "MP3", "M4A", "FLAC", "WAV" };
         private static readonly string[] QualityNames = { "Best quality", "4K", "1440p", "1080p", "720p", "480p", "360p" };
         private static readonly string[] TranscriptFormatNames = { "SRT", "VTT", "TXT (Timed)", "TXT (Plain)" };
-        private static readonly string[] BatchLanguages = { "en", "zh", "fr", "de", "hi", "ja", "ko", "pt", "es" };
 
         private CancellationTokenSource captionCheck;
         private Task<TranscriptCaptions.Source> captionTask;
@@ -38,7 +37,7 @@ namespace Stash
             switch (settings.SelectedKind)
             {
                 case DownloadKind.Transcript:
-                    return "Transcript  ·  " + CaptionLanguageName(settings.TranscriptLanguage) + "  ·  " + TranscriptFormatNames[(int)settings.TranscriptFormat];
+                    return "Transcript  ·  " + TranscriptFormatNames[(int)settings.TranscriptFormat];
                 case DownloadKind.Audio:
                     return "Audio  ·  " + FormatShortNames[settings.FormatIndex];
                 default:
@@ -102,146 +101,189 @@ namespace Stash
                 container.Controls.Add(label);
                 return label.Bottom + Dpi.Px(5);
             };
+            Func<int> separator = () =>
+            {
+                Panel line = new Panel
+                {
+                    BackColor = Theme.BorderSubtle, Location = new Point(pad, y + Dpi.Px(8)), Size = new Size(width, 1)
+                };
+                container.Controls.Add(line);
+                return line.Bottom + Dpi.Px(8);
+            };
             Action saved = () =>
             {
                 settings.Save();
                 UpdateHeaderSettings();
                 RefreshCaptionPreview();
             };
+            Func<string[], int, string, Action<int>, SegmentedChoice> segmented = (names, selected, accessibleName, choose) =>
+            {
+                SegmentedChoice choice = new SegmentedChoice(names, selected)
+                {
+                    Location = new Point(pad, y), Width = width, AccessibleName = accessibleName
+                };
+                choice.SelectionChanged += choose;
+                container.Controls.Add(choice);
+                return choice;
+            };
 
             DownloadKind kind = settings.SelectedKind;
-            y = heading("Download");
-            SegmentedChoice kinds = new SegmentedChoice(new[] { "Video", "Audio", "Transcript" }, (int)kind)
-            {
-                Location = new Point(pad, y), Width = width, AccessibleName = "Download type"
-            };
-            kinds.SelectionChanged += index =>
+            y = heading("Type");
+            y = segmented(new[] { "Video", "Audio", "Transcript" }, (int)kind, "Download type", index =>
             {
                 settings.SelectedKind = (DownloadKind)index;
                 saved();
                 BeginInvoke(rebuild);
-            };
-            container.Controls.Add(kinds);
-            y = kinds.Bottom + Dpi.Px(8);
+            }).Bottom + Dpi.Px(8);
 
             if (kind == DownloadKind.Transcript)
             {
-                y = heading("Language");
-                PopupMenuRow language = new PopupMenuRow(CaptionLanguageName(settings.TranscriptLanguage), "Change   ▸", null, false)
-                {
-                    Location = new Point(Dpi.Px(8), y), Width = container.Width - Dpi.Px(16), Height = Dpi.Px(32)
-                };
-                language.MouseDown += (s, e) =>
-                {
-                    if (e.Button != MouseButtons.Left) return;
-                    popup.Close();
-                    BeginInvoke((Action)ShowCaptionLanguages);
-                };
-                container.Controls.Add(language);
-                y = language.Bottom + Dpi.Px(8);
                 y = heading("Format");
-                return AddOptionRows(container, popup, y, TranscriptFormatNames, null, (int)settings.TranscriptFormat, index =>
+                bool text = settings.TranscriptFormat == TranscriptFormat.TxtTimed || settings.TranscriptFormat == TranscriptFormat.TxtPlain;
+                int format = text ? 2 : (int)settings.TranscriptFormat;
+                y = segmented(new[] { "SRT", "VTT", "TXT" }, format, "Transcript format", index =>
                 {
-                    settings.TranscriptFormat = (TranscriptFormat)index;
+                    settings.TranscriptFormat = index == 2 ? TranscriptFormat.TxtTimed : (TranscriptFormat)index;
+                    saved();
+                    BeginInvoke(rebuild);
+                }).Bottom;
+                if (!text) return y;
+
+                SwitchRow timestamps = new SwitchRow("Timestamps", "Start each line with its time", settings.TranscriptFormat == TranscriptFormat.TxtTimed)
+                {
+                    Location = new Point(Dpi.Px(8), y + Dpi.Px(6)), Width = container.Width - Dpi.Px(16)
+                };
+                timestamps.Toggled += on =>
+                {
+                    settings.TranscriptFormat = on ? TranscriptFormat.TxtTimed : TranscriptFormat.TxtPlain;
+                    saved();
+                };
+                container.Controls.Add(timestamps);
+                return timestamps.Bottom;
+            }
+
+            if (kind == DownloadKind.Audio)
+            {
+                int firstAudio = (int)DownloadMode.BestAudioOnlyMp3;
+                string[] audioNames = new string[AudioFormatNotes.Length];
+                for (int i = 0; i < audioNames.Length; i++) audioNames[i] = FormatShortNames[firstAudio + i];
+                y = heading("Format");
+                return AddOptionRows(container, popup, y, audioNames, AudioFormatNotes, null, settings.FormatIndex - firstAudio, true, 0, index =>
+                {
+                    settings.FormatIndex = firstAudio + index;
                     saved();
                 });
             }
 
-            bool video = kind == DownloadKind.Video;
-            int first = video ? (int)DownloadMode.BestVideoAndAudioMp4 : (int)DownloadMode.BestAudioOnlyMp3;
-            int last = video ? (int)DownloadMode.BestVideoAndAudioMkv : (int)DownloadMode.BestAudioOnlyWav;
+            int first = (int)DownloadMode.BestVideoAndAudioMp4;
+            int last = (int)DownloadMode.BestVideoAndAudioMkv;
             string[] formats = new string[last - first + 1];
             for (int i = first; i <= last; i++) formats[i - first] = FormatShortNames[i];
             y = heading("Format");
-            SegmentedChoice format = new SegmentedChoice(formats, Math.Max(0, Math.Min(formats.Length - 1, settings.FormatIndex - first)))
-            {
-                Location = new Point(pad, y), Width = width, AccessibleName = "Format"
-            };
-            format.SelectionChanged += index =>
+            y = segmented(formats, Math.Max(0, Math.Min(formats.Length - 1, settings.FormatIndex - first)), "Format", index =>
             {
                 settings.FormatIndex = first + index;
                 saved();
-                // MP4 and MKV differ in which qualities are converted to H.264.
-                if (video) BeginInvoke(rebuild);
-            };
-            container.Controls.Add(format);
-            y = format.Bottom + Dpi.Px(8);
-            if (!video) return y;
+                // Only MP4 converts to H.264, so the quality notes and the switch change.
+                BeginInvoke(rebuild);
+            }).Bottom + Dpi.Px(8);
 
             // YouTube has no H.264 above 1080p, so compatible MP4 at these qualities is converted after downloading.
-            bool converts = settings.CompatibleVideo && settings.VideoFormat == DownloadMode.BestVideoAndAudioMp4;
+            bool mp4 = settings.VideoFormat == DownloadMode.BestVideoAndAudioMp4;
             string[] badges = new string[QualityNames.Length];
-            if (converts)
+            if (mp4 && settings.CompatibleVideo)
             {
                 badges[0] = "May convert";
                 badges[1] = badges[2] = "Converts to H.264";
             }
             y = heading("Quality");
-            return AddOptionRows(container, popup, y, QualityNames, badges, settings.QualityIndex, index =>
+            y = AddOptionRows(container, popup, y, QualityNames, badges, null, settings.QualityIndex, true, 0, index =>
             {
                 settings.QualityIndex = index;
                 saved();
             });
+            if (!mp4) return y;
+
+            y = separator();
+            SwitchRow compatible = new SwitchRow("Compatible H.264", "Converts AV1/VP9 so files open in any editor", settings.CompatibleVideo)
+            {
+                Location = new Point(Dpi.Px(8), y), Width = container.Width - Dpi.Px(16)
+            };
+            compatible.Toggled += on =>
+            {
+                settings.CompatibleVideo = on;
+                saved();
+                BeginInvoke(rebuild);
+            };
+            container.Controls.Add(compatible);
+            return compatible.Bottom;
         }
 
-        // A list of choices; picking one saves it and closes the popup.
-        private int AddOptionRows(Panel container, BufferedDropDown popup, int top, string[] names, string[] badges, int selected, Action<int> choose)
+        private static readonly string[] AudioFormatNotes =
+        {
+            "Best VBR  ·  Universal", "Native AAC  ·  Fast copy", "Lossless audio", "16-bit PCM uncompressed"
+        };
+
+        // A list of choices with an optional note on the right of each. Picking one saves it and
+        // either closes the popup or leaves it open for the choices below. Lists longer than
+        // maxRows (when set) scroll.
+        private int AddOptionRows(Panel container, BufferedDropDown popup, int top, string[] names, string[] badges, bool[] enabled,
+            int selected, bool closeOnPick, int maxRows, Action<int> choose)
         {
             int pad = Dpi.Px(8);
             int rowHeight = Dpi.Px(32);
+            int visibleRows = maxRows > 0 ? Math.Min(names.Length, maxRows) : names.Length;
+            bool scrolls = visibleRows < names.Length;
+            int scrollWidth = scrolls ? Dpi.Px(10) : 0;
+
+            Panel viewport = new Panel
+            {
+                BackColor = Theme.BgSurface, Location = new Point(pad, top),
+                Size = new Size(container.Width - pad * 2 - scrollWidth, visibleRows * rowHeight)
+            };
+            Panel content = new Panel
+            {
+                BackColor = Theme.BgSurface, Location = Point.Empty, Size = new Size(viewport.Width, names.Length * rowHeight)
+            };
+            viewport.Controls.Add(content);
+            container.Controls.Add(viewport);
+
             for (int i = 0; i < names.Length; i++)
             {
                 int index = i;
+                bool available = enabled == null || enabled[i];
                 PopupMenuRow row = new PopupMenuRow(names[i], badges == null ? null : badges[i], null, i == selected)
                 {
-                    Location = new Point(pad, top + i * rowHeight), Width = container.Width - pad * 2, Height = rowHeight
+                    Location = new Point(0, i * rowHeight), Width = content.Width, Height = rowHeight,
+                    TitleOverrideColor = available ? Color.Empty : Theme.TextMuted,
+                    Cursor = available ? Cursors.Hand : Cursors.Default
                 };
                 row.MouseDown += (s, e) =>
                 {
-                    if (e.Button != MouseButtons.Left) return;
-                    popup.Close();
-                    choose(index);
+                    if (e.Button != MouseButtons.Left || !available) return;
+                    if (closeOnPick) popup.Close();
+                    if (index != selected || closeOnPick) choose(index);
                 };
-                container.Controls.Add(row);
+                content.Controls.Add(row);
             }
-            return top + names.Length * rowHeight;
-        }
 
-        private void ShowCaptionLanguages()
-        {
-            using (HeaderChoices choices = new HeaderChoices(linkBar.ChoicesAnchor))
+            if (scrolls)
             {
-                bool hasOriginal = captionSource == null || TranscriptCaptions.Select(captionSource, null) != null;
-                choices.Add(hasOriginal ? "Original" : "Original (unavailable)", settings.TranscriptLanguage == null,
-                    () => SetCaptionLanguage(null), hasOriginal);
-                if (captionSource != null)
+                DarkScrollBar bar = new DarkScrollBar
                 {
-                    foreach (TranscriptCaptions.Track track in TranscriptCaptions.ListTracks(captionSource))
-                    {
-                        string code = track.Language;
-                        string caption = CaptionLanguageName(code) + (track.Automatic ? "  ·  Auto" : "  ·  Creator");
-                        choices.Add(caption, string.Equals(code, settings.TranscriptLanguage, StringComparison.OrdinalIgnoreCase),
-                            () => SetCaptionLanguage(code));
-                    }
-                }
-                else
-                {
-                    // A batch can contain unrelated videos, so it uses a language preference per job.
-                    foreach (string code in BatchLanguages)
-                    {
-                        string selectedCode = code;
-                        choices.Add(CaptionLanguageName(code), string.Equals(code, settings.TranscriptLanguage, StringComparison.OrdinalIgnoreCase),
-                            () => SetCaptionLanguage(selectedCode));
-                    }
-                }
-                choices.ShowAndSave(this);
+                    BackColor = Theme.BgSurface, Location = new Point(viewport.Right, top),
+                    Size = new Size(scrollWidth, viewport.Height),
+                    Maximum = content.Height - 1, LargeChange = viewport.Height, SmallChange = rowHeight
+                };
+                bar.Scroll += (s, e) => content.Top = -bar.Value;
+                container.Controls.Add(bar);
+                if (selected > 0) bar.Value = (selected - visibleRows / 2) * rowHeight;
+                // Wheel messages go to the focused window, not the popup, so route them here while the list exists.
+                WheelRouter wheel = new WheelRouter(viewport, bar);
+                Application.AddMessageFilter(wheel);
+                viewport.Disposed += (s, e) => Application.RemoveMessageFilter(wheel);
             }
-        }
-
-        private void SetCaptionLanguage(string code)
-        {
-            settings.TranscriptLanguage = code;
-            if (captionSource != null) ShowCaptionAvailability();
+            return viewport.Bottom;
         }
 
         private void ShowFolderPopup(Control anchor)
@@ -256,124 +298,6 @@ namespace Stash
             };
             linkBar.SetChipOpen(anchor, true);
             popup.Show(anchor, new Point(0, anchor.Height + Dpi.Px(6)));
-        }
-
-        // The header's format, quality and caption-language menus. They use the same owner-drawn
-        // rows and buffered popup as the Downloads folder menu; long lists scroll.
-        private sealed class HeaderChoices : IDisposable
-        {
-            private const int MaxVisibleRows = 10;
-
-            private sealed class Choice
-            {
-                public string Text;
-                public bool Selected;
-                public bool Enabled;
-                public Action Select;
-            }
-
-            private readonly Control anchor;
-            private readonly List<Choice> choices = new List<Choice>();
-
-            public HeaderChoices(Control anchor)
-            {
-                this.anchor = anchor;
-            }
-
-            public void Add(string text, bool selected, Action select, bool enabled = true)
-            {
-                choices.Add(new Choice { Text = text, Selected = selected, Enabled = enabled, Select = select });
-            }
-
-            public void ShowAndSave(MainForm form)
-            {
-                if (choices.Count == 0) return;
-                int rowHeight = Dpi.Px(34);
-                int pad = Dpi.Px(4);
-                int visibleRows = Math.Min(choices.Count, MaxVisibleRows);
-                bool scrolls = choices.Count > visibleRows;
-                int scrollWidth = scrolls ? Dpi.Px(10) : 0;
-
-                Font measureFont = Theme.GetFont("Segoe UI", 9.2F, FontStyle.Bold);
-                int textWidth = 0;
-                foreach (Choice choice in choices)
-                    textWidth = Math.Max(textWidth, TextRenderer.MeasureText(choice.Text, measureFont).Width);
-                int width = Math.Max(anchor.Width, Math.Max(Dpi.Px(160), textWidth + Dpi.Px(48) + pad * 2 + scrollWidth));
-
-                Panel container = Theme.CreatePopupPanel(width, visibleRows * rowHeight + pad * 2);
-                Panel viewport = new Panel
-                {
-                    BackColor = Theme.BgSurface,
-                    Location = new Point(pad, pad),
-                    Size = new Size(width - pad * 2 - scrollWidth, visibleRows * rowHeight)
-                };
-                Panel content = new Panel
-                {
-                    BackColor = Theme.BgSurface,
-                    Location = Point.Empty,
-                    Size = new Size(viewport.Width, choices.Count * rowHeight)
-                };
-                viewport.Controls.Add(content);
-                container.Controls.Add(viewport);
-
-                DarkScrollBar bar = null;
-                if (scrolls)
-                {
-                    bar = new DarkScrollBar
-                    {
-                        BackColor = Theme.BgSurface,
-                        Location = new Point(viewport.Right, pad),
-                        Size = new Size(scrollWidth, viewport.Height),
-                        Maximum = content.Height - 1,
-                        LargeChange = viewport.Height,
-                        SmallChange = rowHeight
-                    };
-                    bar.Scroll += (s, e) => content.Top = -bar.Value;
-                    container.Controls.Add(bar);
-                }
-
-                ToolStripDropDown popup = BufferedDropDown.Create(container, true);
-                int selectedIndex = -1;
-                for (int i = 0; i < choices.Count; i++)
-                {
-                    Choice choice = choices[i];
-                    if (choice.Selected && selectedIndex < 0) selectedIndex = i;
-                    PopupMenuRow row = new PopupMenuRow(choice.Text, null, null, choice.Selected)
-                    {
-                        Location = new Point(0, i * rowHeight),
-                        Width = content.Width,
-                        TitleOverrideColor = choice.Enabled ? Color.Empty : Theme.TextMuted,
-                        Cursor = choice.Enabled ? Cursors.Hand : Cursors.Default
-                    };
-                    row.MouseDown += (s, e) =>
-                    {
-                        if (e.Button != MouseButtons.Left || !choice.Enabled) return;
-                        popup.Close();
-                        choice.Select();
-                        form.settings.Save();
-                        form.UpdateHeaderSettings();
-                    };
-                    content.Controls.Add(row);
-                }
-
-                // Wheel messages go to the focused window, not the popup, so route them here while it is open.
-                WheelRouter wheel = null;
-                if (bar != null)
-                {
-                    if (selectedIndex >= 0) bar.Value = (selectedIndex - visibleRows / 2) * rowHeight;
-                    wheel = new WheelRouter(container, bar);
-                    Application.AddMessageFilter(wheel);
-                }
-
-                popup.Closed += (s, e) =>
-                {
-                    if (wheel != null) Application.RemoveMessageFilter(wheel);
-                    if (!form.IsDisposed && form.IsHandleCreated) form.BeginInvoke((Action)popup.Dispose);
-                };
-                popup.Show(anchor, new Point(0, anchor.Height + Dpi.Px(5)));
-            }
-
-            public void Dispose() { }
         }
 
         private sealed class WheelRouter : IMessageFilter
@@ -461,7 +385,8 @@ namespace Stash
 
         private bool ShowCaptionAvailability()
         {
-            TranscriptCaptions.Track track = TranscriptCaptions.Select(captionSource, settings.TranscriptLanguage);
+            // Transcripts always use the video's original language.
+            TranscriptCaptions.Track track = TranscriptCaptions.Select(captionSource, null);
             if (track != null)
             {
                 linkBar.ShowStatus((track.Automatic ? "Auto-captions" : "Creator captions") +
@@ -469,7 +394,7 @@ namespace Stash
                 return true;
             }
             bool hasOtherTracks = TranscriptCaptions.ListTracks(captionSource).Count > 0;
-            linkBar.ShowStatus(hasOtherTracks ? "Choose an available language from the caption menu." :
+            linkBar.ShowStatus(hasOtherTracks ? "This source has no captions in its original language." :
                 "This source has no captions to download.", Theme.AccentWarning);
             return false;
         }

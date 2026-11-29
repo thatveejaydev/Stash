@@ -91,9 +91,14 @@ namespace Stash
                 ? Color.FromArgb(44, 48, 60)
                 : (IsSelected ? Color.FromArgb(36, 39, 50) : Theme.BgSurface);
 
-            using (SolidBrush b = new SolidBrush(bg))
+            g.Clear(Theme.BgSurface);
+            if (bg != Theme.BgSurface)
             {
-                g.FillRectangle(b, ClientRectangle);
+                // A rounded highlight, inset a pixel so stacked highlighted rows stay separate.
+                Rectangle highlight = new Rectangle(0, Dpi.Px(1), Width - 1, Height - Dpi.Px(2) - 1);
+                using (GraphicsPath path = Theme.CreateRoundedRectangle(highlight, Dpi.Px(6)))
+                using (SolidBrush b = new SolidBrush(bg))
+                    g.FillPath(b, path);
             }
 
             Color mainColor = TitleOverrideColor != Color.Empty
@@ -118,24 +123,36 @@ namespace Stash
 
             if (string.IsNullOrEmpty(SubText))
             {
-                // Single-line mode with optional right-aligned detail badge
+                // Single-line mode with optional right-aligned detail badge sized to fit its text.
                 int chevronSpace = DropdownExpanded.HasValue ? Dpi.Px(22) : 0;
-                int rightReserve = (string.IsNullOrEmpty(RightBadgeText) ? rightMargin : Dpi.Px(120)) + chevronSpace;
-                Rectangle rTitle = new Rectangle(contentLeft, 0, Width - contentLeft - rightReserve, Height);
+                int rightEdge = Width - rightMargin - chevronSpace;
+                int available = Math.Max(0, rightEdge - contentLeft);
                 Font fTitle = Theme.GetFont("Segoe UI", 9.2F, IsSelected ? FontStyle.Bold : FontStyle.Regular);
-                {
-                    TextRenderer.DrawText(g, TitleText, fTitle, rTitle, mainColor,
-                        TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
-                }
+                Font fSub = Theme.GetFont("Segoe UI", 8.2F, FontStyle.Regular);
+                const TextFormatFlags measureFlags = TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine;
 
+                int badgeWidth = 0;
+                int titleWidth = available;
                 if (!string.IsNullOrEmpty(RightBadgeText))
                 {
-                    Rectangle rRight = new Rectangle(Width - Dpi.Px(125) - chevronSpace, 0, Dpi.Px(115), Height);
-                    Font fSub = Theme.GetFont("Segoe UI", 8.2F, FontStyle.Regular);
-                    {
-                        TextRenderer.DrawText(g, RightBadgeText, fSub, rRight, Theme.TextMuted,
-                            TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
-                    }
+                    int gap = Dpi.Px(10);
+                    int titleNeeded = TextRenderer.MeasureText(g, TitleText ?? "", fTitle, Size.Empty, measureFlags).Width;
+                    int badgeNeeded = TextRenderer.MeasureText(g, RightBadgeText, fSub, Size.Empty, measureFlags).Width;
+                    int minTitle = Math.Min(titleNeeded, available / 2);
+                    int maxBadge = Math.Max(0, available - minTitle - gap);
+                    badgeWidth = Math.Min(badgeNeeded, maxBadge);
+                    titleWidth = Math.Max(0, available - badgeWidth - (badgeWidth > 0 ? gap : 0));
+                }
+
+                Rectangle rTitle = new Rectangle(contentLeft, 0, titleWidth, Height);
+                TextRenderer.DrawText(g, TitleText, fTitle, rTitle, mainColor,
+                    TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
+
+                if (badgeWidth > 0)
+                {
+                    Rectangle rRight = new Rectangle(rightEdge - badgeWidth, 0, badgeWidth, Height);
+                    TextRenderer.DrawText(g, RightBadgeText, fSub, rRight, Theme.TextMuted,
+                        TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
                 }
                 if (DropdownExpanded.HasValue)
                     Theme.DrawChevron(g, new Point(Width - Dpi.Px(16), Height / 2),

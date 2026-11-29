@@ -21,6 +21,8 @@ namespace Stash
         public static readonly Color TextPrimary = Color.FromArgb(244, 245, 248);
         public static readonly Color TextSecondary = Color.FromArgb(185, 191, 204);
         public static readonly Color TextMuted = Color.FromArgb(150, 158, 174);
+        // Quieter than TextMuted, for descriptions under a setting.
+        public static readonly Color TextSubtle = Color.FromArgb(112, 119, 134);
 
         // Vibrant Purple Brand Colors
         public static readonly Color BrandPurple = Color.FromArgb(124, 58, 237);
